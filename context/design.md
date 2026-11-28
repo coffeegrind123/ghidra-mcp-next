@@ -134,7 +134,12 @@ Diagnosing a hung worker: `jcmd` asks the JVM to print its threads on STDOUT, wh
 worker is the MCP channel, so the worker is lost. Use `GHIDRA_MCP_STALL_DUMP_S` instead
 (Python and Java stacks, with lock owners, to the worker's stderr log).
 
-Not yet measured: a source opened from a Ghidra Server (shared) project. The worker
-reads the shared project's local directory read-only; a versioned file that is not
-checked out may have no local content, in which case `_vt_open` fails with
-`OpenFailed` and the message from Ghidra.
+A source from a Ghidra Server (shared) project, measured on 12.0.3 (2026-11-28,
+`tests/live/test_ghidra_server_live.py` `vt_*`):
+
+| Fact | Consequence |
+|---|---|
+| Checked out: the local project holds the checkout; the lock-free read sees its saved state. | Works as for a local project; `save_source` saves the checkout. |
+| Not checked out: the file has no local content, and the lock-free `DefaultProjectData` has no repository connection, so `getFile` returns null (was a misleading `NotFound`). | `_vt_source_info` returns `server_url` + `version`; the destination worker opens `URL(server_url).openConnection()` (`GhidraURLWrappedContent`, a transient project connected to the repository) and reads that version with `getReadOnlyDomainObject`. Released after the source. |
+| The open program's `getDomainFile()` is a `DomainFileProxy`: `isVersioned()` false, but `getVersion()` is the version open and `getSharedProjectURL` works. | Versioned/checked-out state comes from `session.domain_file` (the project's file); the version from the proxy. |
+| A not-checked-out program can be edited in memory but never saved. | VT refuses it with `UnsavedSource` (checkout and save, or undo) instead of a failed save. |
