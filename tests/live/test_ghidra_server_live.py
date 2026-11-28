@@ -379,3 +379,142 @@ def test_list_and_terminate_checkouts(run):
     assert len(held) == 1 and held[0]["user"] == USER
     assert run["terminated"]["terminated"] == held[0]["checkout_id"]
     assert run["after_terminate"]["checkouts"] == []
+
+
+async def _vt_scenario(work: Path) -> dict[str, Any]:
+    """Version Tracking with a Ghidra Server program as the source."""
+    env = {
+        **os.environ,
+        "GHIDRA_INSTALL_DIR": GHIDRA,
+        "GHIDRA_MCP_SERVER_USER": USER,
+        "GHIDRA_MCP_SERVER_PASSWORD": DEFAULT_PASSWORD,
+        "GHIDRA_MCP_SHARED_PROJECTS": str(work / "shared-vt"),
+    }
+    supervisor = Path(sys.executable).with_name("re-mcp-ghidra")
+    server = f"127.0.0.1:{SERVER_PORT}"
+    out: dict[str, Any] = {}
+
+    async with Client(StdioTransport(str(supervisor), [], env=env), timeout=900) as client:
+
+        async def call(name: str, /, **args: Any) -> dict[str, Any]:
+            result = await client.call_tool(name, args, raise_on_error=False)
+            text = result.content[0].text if result.content else ""
+            if result.is_error:
+                try:
+                    return {"is_error": True, **json.loads(text)}
+                except ValueError:
+                    return {"is_error": True, "text": text}
+            data = result.structured_content or {}
+            return data.get("result", data) if isinstance(data, dict) else data
+
+        async def tool(db: str, name: str, /, **params: Any) -> dict[str, Any]:
+            return await call("call", tool=name, arguments=params, database=db)
+
+        async def local(name: str) -> str:
+            path = work / name / "sample"
+            path.parent.mkdir()
+            shutil.copy(SAMPLE, path)
+            db = (await call("open_database", file_path=str(path), run_auto_analysis=True))[
+                "database"
+            ]
+            await call("wait_for_analysis", database=db)
+            return db
+
+        # An analyzed, named program as version 1 of a server file.
+        seed = await local("vt-seed")
+        first = (await tool(seed, "list_functions", limit=1))["items"][0]
+        out["first"] = first
+        await call(
+            "batch",
+            database=seed,
+            ops=[
+                {
+                    "tool": "rename_function",
+                    "params": {"address": first["start"], "new_name": "from_server"},
+                }
+            ],
+        )
+        await call("call", tool="create_repository", arguments={"server": server, "name": "vt"})
+        added = await tool(seed, "add_to_repository", repository=f"ghidra://{server}/vt")
+        out["added"] = added
+        await call("close_database", database=seed)
+
+        dst = await local("vt-dst")
+        await call("save_database", database=dst)
+
+        # 1. Source opened from the server, not checked out: read from the server.
+        src = (await call("open_database", file_path=added["url"]))["database"]
+        await call("wait_for_analysis", database=src)
+        out["src_state"] = await tool(src, "get_version_state")
+        out["not_checked_out"] = await call(
+            "version_track", source_database=src, target_database=dst, session_name="ro"
+        )
+        out["sessions"] = await tool(dst, "version_track_sessions")
+
+        # 2. Edited but not checked out: it cannot be saved, so it is refused.
+        await call(
+            "batch",
+            database=src,
+            ops=[
+                {
+                    "tool": "rename_function",
+                    "params": {"address": first["start"], "new_name": "unsaved"},
+                }
+            ],
+        )
+        out["dirty"] = await call(
+            "version_track", source_database=src, target_database=dst, session_name="dirty"
+        )
+        await call("undo", database=src)
+
+        # 3. Checked out, with an unsaved rename: save_source writes the checkout.
+        await tool(src, "checkout_file")
+        await call(
+            "batch",
+            database=src,
+            ops=[
+                {
+                    "tool": "rename_function",
+                    "params": {"address": first["start"], "new_name": "from_checkout"},
+                }
+            ],
+        )
+        out["checked_out"] = await call(
+            "version_track", source_database=src, target_database=dst, session_name="co"
+        )
+    return out
+
+
+@pytest.fixture(scope="module")
+def vt_run(ghidra_server: Path) -> dict[str, Any]:
+    return asyncio.run(_vt_scenario(ghidra_server))
+
+
+def _source_name(result: dict, address: str) -> str | None:
+    items = result.get("matches", {}).get("items", [])
+    return next((m["source_name"] for m in items if m["source"] == address), None)
+
+
+def test_vt_source_from_server_not_checked_out(vt_run):
+    assert vt_run["src_state"]["checked_out"] is False
+    track = vt_run["not_checked_out"]
+    assert "is_error" not in track, track
+    assert _source_name(track, vt_run["first"]["start"].upper().replace("0X", "0x")) == (
+        "from_server"
+    )
+    ro = next(s for s in vt_run["sessions"]["sessions"] if s["session"] == "ro")
+    assert ro["source_url"] == vt_run["added"]["url"]
+    assert ro["source_version"] == 1
+
+
+def test_vt_refuses_unsaved_read_only_source(vt_run):
+    assert vt_run["dirty"]["error_type"] == "UnsavedSource"
+    assert "checkout_file" in vt_run["dirty"]["error"]
+
+
+def test_vt_source_checked_out_reads_saved_checkout(vt_run):
+    track = vt_run["checked_out"]
+    assert "is_error" not in track, track
+    assert _source_name(track, vt_run["first"]["start"].upper().replace("0X", "0x")) == (
+        "from_checkout"
+    )

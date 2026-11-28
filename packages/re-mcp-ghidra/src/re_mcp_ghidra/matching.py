@@ -93,7 +93,9 @@ SaveSource = Annotated[
     Field(
         description=(
             "Save the source first if it has unsaved changes (VT reads its saved "
-            "state); false refuses instead. Example: true"
+            "state); false refuses instead. A Ghidra Server source that is not "
+            "checked out is read at its server version and cannot be saved. "
+            "Example: true"
         )
     ),
 ]
@@ -355,6 +357,13 @@ async def vt_prepare(
         raise GhidraError("Source and target are the same database.", error_type="InvalidArguments")
     info = await _call(pool, source_db, "_vt_source_info", {})
     if info["changed"]:
+        if not info.get("can_save", True):
+            raise GhidraError(
+                f"{source_db} has unsaved changes but is read-only (a Ghidra Server file "
+                "that is not checked out?), and Version Tracking reads its saved state. "
+                "checkout_file and save, or undo the changes to track the server version.",
+                error_type="UnsavedSource",
+            )
         if not save_source:
             raise GhidraError(
                 f"{source_db} has unsaved changes, and Version Tracking reads its saved "
@@ -371,6 +380,8 @@ async def vt_prepare(
             "source_program": info["program"],
             "session_name": session_name,
             "replace": replace,
+            "source_url": info.get("server_url"),
+            "source_version": info.get("version"),
         },
     )
 
@@ -940,7 +951,8 @@ def register_matching_tools(mcp: FastMCP, pool: WorkerPoolProvider) -> None:
 
         Use to port work from one build to another with Ghidra's own matching
         and markup rules. The session lives in the TARGET database's worker
-        (the source is read from its saved project) until close_version_track
+        (the source is read from its saved project, or from the Ghidra Server
+        when it is a versioned file not checked out) until close_version_track
         or the target closes. Opening it clears the target's undo history
         (Ghidra joins the two undo stacks). Continue on the target with
         version_track_matches, apply_version_tracking, version_track_correlate.

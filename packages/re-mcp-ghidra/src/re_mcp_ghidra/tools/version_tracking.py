@@ -10,6 +10,10 @@ opened read-only from its saved project, without taking the project lock
 (``DefaultProjectData(locator, False, False)`` + ``getReadOnlyDomainObject``).
 It sees only the source's SAVED state: the supervisor saves the source first.
 
+A source that is a Ghidra Server file NOT checked out has no content in its
+local project; the destination worker then fetches the same version from the
+server through a ``ghidra://`` URL connection (a transient project).
+
 Measured on Ghidra 12.0.3 and 12.2 (context/design.md, "Version Tracking"):
 
 - ``VTSessionDB`` joins the destination's transaction manager
@@ -136,11 +140,15 @@ class _Live:
     name: str
     vt: Any
     source: Any
-    project_data: Any
+    # Releases what the source was read through (local project data or a
+    # server URL connection), after the source itself.
+    close_source_store: Any
     consumer: Any
     source_project: str
     source_program: str
     source_revision: int
+    source_url: str | None = None
+    source_version: int | None = None
     opened: float = field(default_factory=time.time)
 
     def release(self) -> None:
@@ -148,7 +156,7 @@ class _Live:
         for step in (
             lambda: self.vt.release(self.consumer),
             lambda: self.source.release(self.consumer),
-            self.project_data.close,
+            self.close_source_store,
         ):
             try:
                 step()
@@ -755,6 +763,8 @@ def _describe(live: _Live) -> dict:
         "source_project": live.source_project,
         "source_program": live.source_program,
         "source_revision": live.source_revision,
+        "source_url": live.source_url,
+        "source_version": live.source_version,
         "match_sets": [
             {
                 "correlator": str(ms.getProgramCorrelatorInfo().getName()),
@@ -767,21 +777,81 @@ def _describe(live: _Live) -> dict:
     }
 
 
-def open_session(source_project: str, source_program: str, name: str, replace: bool) -> dict:
-    """Open (or reuse) VT session *name* with the destination = this worker's program."""
-    from ghidra.feature.vt.api.db import VTSessionDB  # noqa: PLC0415
+def _open_local_source(gpr: str, source_program: str, consumer):
+    """The saved program from project *gpr*, read-only and without the project lock."""
     from ghidra.framework.data import DefaultProjectData  # noqa: PLC0415
     from ghidra.framework.model import DomainFile, ProjectLocator  # noqa: PLC0415
-    from ghidra.program.util import GhidraProgramUtilities  # noqa: PLC0415
     from ghidra.util.task import TaskMonitor  # noqa: PLC0415
+
+    locator = ProjectLocator(os.path.dirname(gpr), os.path.basename(gpr).removesuffix(".gpr"))
+    # Read-only and lock-free: the source worker keeps its project open.
+    project_data = DefaultProjectData(locator, False, False)
+    try:
+        domain_file = project_data.getFile(source_program)
+        if domain_file is None:
+            raise GhidraError(f"No program {source_program} in {gpr}.", error_type="NotFound")
+        src = domain_file.getReadOnlyDomainObject(
+            consumer, DomainFile.DEFAULT_VERSION, TaskMonitor.DUMMY
+        )
+    except Exception:
+        project_data.close()
+        raise
+    return src, project_data.close
+
+
+def _open_server_source(url: str, version: int, consumer):
+    """Version *version* of the Ghidra Server file at *url*, read-only.
+
+    The file has no local content when it is not checked out, so it is read
+    through a ghidra:// URL connection, which holds a transient project
+    connected to the repository until released.
+    """
+    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
+    from java.net import URL  # noqa: PLC0415
+
+    from re_mcp_ghidra.server_projects import repository  # noqa: PLC0415
+    from re_mcp_ghidra.server_url import parse_server_url  # noqa: PLC0415
+
+    # Installs the credentials and names a missing server or repository plainly.
+    repository(parse_server_url(url))
+    connection = URL(url).openConnection()
+    connection.setReadOnly(True)
+    wrapped = connection.getContent()
+    domain_file = wrapped.getContent(consumer)
+    try:
+        src = domain_file.getReadOnlyDomainObject(consumer, version, TaskMonitor.DUMMY)
+    except Exception:
+        wrapped.release(domain_file, consumer)
+        raise
+    return src, lambda: wrapped.release(domain_file, consumer)
+
+
+def open_session(
+    source_project: str,
+    source_program: str,
+    name: str,
+    replace: bool,
+    source_url: str | None = None,
+    source_version: int | None = None,
+) -> dict:
+    """Open (or reuse) VT session *name* with the destination = this worker's program.
+
+    *source_url* and *source_version* name a Ghidra Server file that is not
+    checked out; its saved version is read from the server instead of the
+    local project.
+    """
+    from ghidra.feature.vt.api.db import VTSessionDB  # noqa: PLC0415
+    from ghidra.program.util import GhidraProgramUtilities  # noqa: PLC0415
     from java.lang import Object as JObject  # noqa: PLC0415
 
     existing = _sessions.get(name)
     if existing is not None:
-        same = (existing.source_project, existing.source_program) == (
-            source_project,
-            source_program,
-        )
+        same = (
+            existing.source_project,
+            existing.source_program,
+            existing.source_url,
+            existing.source_version,
+        ) == (source_project, source_program, source_url, source_version)
         if same and not replace:
             return {**_describe(existing), "reused": True, "undo_history_cleared": False}
         if not replace:
@@ -812,19 +882,17 @@ def open_session(source_project: str, source_program: str, name: str, replace: b
         )
 
     gpr = os.path.realpath(source_project)
-    locator = ProjectLocator(os.path.dirname(gpr), os.path.basename(gpr).removesuffix(".gpr"))
+    where = (
+        f"{source_url} (version {source_version})" if source_url else f"{source_program} of {gpr}"
+    )
     consumer = JObject()
-    project_data = None
+    close_store = None
     src = None
     try:
-        # Read-only and lock-free: the source worker keeps its project open.
-        project_data = DefaultProjectData(locator, False, False)
-        domain_file = project_data.getFile(source_program)
-        if domain_file is None:
-            raise GhidraError(f"No program {source_program} in {gpr}.", error_type="NotFound")
-        src = domain_file.getReadOnlyDomainObject(
-            consumer, DomainFile.DEFAULT_VERSION, TaskMonitor.DUMMY
-        )
+        if source_url:
+            src, close_store = _open_server_source(source_url, source_version or -1, consumer)
+        else:
+            src, close_store = _open_local_source(gpr, source_program, consumer)
         if not GhidraProgramUtilities.isAnalyzed(src):
             raise GhidraError(
                 "The source has not been auto-analyzed (in its saved state). Analyze "
@@ -834,12 +902,12 @@ def open_session(source_project: str, source_program: str, name: str, replace: b
         had_undo = bool(dst.canUndo() or dst.canRedo())
         vt = VTSessionDB(name, src, dst, consumer)
     except GhidraError:
-        _release_partial(src, project_data, consumer)
+        _release_partial(src, close_store, consumer)
         raise
     except Exception as exc:
-        _release_partial(src, project_data, consumer)
+        _release_partial(src, close_store, consumer)
         raise GhidraError(
-            f"Cannot open the source {source_program} of {gpr} read-only: {exc}",
+            f"Cannot open the source {where} read-only: {exc}",
             error_type="OpenFailed",
         ) from exc
 
@@ -847,11 +915,13 @@ def open_session(source_project: str, source_program: str, name: str, replace: b
         name=name,
         vt=vt,
         source=src,
-        project_data=project_data,
+        close_source_store=close_store,
         consumer=consumer,
         source_project=gpr,
         source_program=source_program,
         source_revision=int(src.getModificationNumber()),
+        source_url=source_url,
+        source_version=source_version,
     )
     _sessions[name] = live
     session.attach(_key(name), lambda: _forget(name))
@@ -869,17 +939,17 @@ def open_session(source_project: str, source_program: str, name: str, replace: b
     }
 
 
-def _release_partial(src, project_data, consumer) -> None:
+def _release_partial(src, close_store, consumer) -> None:
     if src is not None:
         try:
             src.release(consumer)
         except Exception:
             log.exception("Error releasing source")
-    if project_data is not None:
+    if close_store is not None:
         try:
-            project_data.close()
+            close_store()
         except Exception:
-            log.exception("Error closing source project data")
+            log.exception("Error closing the source's project data")
 
 
 def _forget(name: str) -> None:
@@ -907,20 +977,40 @@ def register(mcp: FastMCP) -> None:
 
         locator = session._project.getProjectLocator()
         program = session.program
+        # The project's file, not program.getDomainFile(): a server file opened
+        # without checkout is a proxy that reports itself as unversioned.
+        df = session.domain_file
+        # A server file that is not checked out has no local content to read.
+        remote = bool(df is not None and df.isVersioned() and not df.isCheckedOut())
+        url = df.getSharedProjectURL(None) if remote else None
+        # The version this worker has open, which may be older than the latest.
+        opened = int(program.getDomainFile().getVersion()) if remote else None
+        if opened is not None and opened < 1:
+            opened = int(df.getLatestVersion())
         return {
             "project": os.path.join(str(locator.getLocation()), str(locator.getName()) + ".gpr"),
             "program": session._program_path,
             "changed": bool(program.isChanged()),
+            "can_save": bool(program.canSave()),
             "analyzed": bool(GhidraProgramUtilities.isAnalyzed(program)),
+            "server_url": str(url) if url is not None else None,
+            "version": opened,
         }
 
     @mcp.tool(name="_vt_open", annotations=ANNO_MUTATE, tags={"internal"})
     @session.require_open
     def vt_open(
-        source_project: str, source_program: str, session_name: str, replace: bool = False
+        source_project: str,
+        source_program: str,
+        session_name: str,
+        replace: bool = False,
+        source_url: str | None = None,
+        source_version: int | None = None,
     ) -> dict:
         """Internal: open a VT session with this program as destination."""
-        return open_session(source_project, source_program, session_name, replace)
+        return open_session(
+            source_project, source_program, session_name, replace, source_url, source_version
+        )
 
     @mcp.tool(name="_vt_match", annotations=ANNO_MUTATE, tags={"internal"})
     @session.require_open
@@ -971,7 +1061,8 @@ def register(mcp: FastMCP) -> None:
         Sessions are opened by version_track or auto_version_track and live
         until close_version_track or until the database closes. Returns
         {sessions: [{session, source_project, source_program, source_revision,
-        match_sets: [{correlator, matches}], associations: {status: count}}]}.
+        source_url and source_version (a server source read without checkout, else
+        null), match_sets: [{correlator, matches}], associations: {status: count}}]}.
         """
         return {"sessions": [_describe(live) for live in _sessions.values()]}
 
