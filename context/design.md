@@ -116,6 +116,13 @@ Programs opened from a shared (server-backed) project support `checkout`, `check
 
 Measured 2026-11-29 on Ghidra 12.2 / JDK 25 (`tests/live/test_worker_signals_live.py`).
 
+- `bootstrap()` passes `-Djava.awt.headless=true`. pyghidra's `HeadlessPyGhidraLauncher`
+  does not; Ghidra sets the property at runtime (it reads `true` afterwards), but too
+  late: with `DISPLAY` naming a dead X server, `PyGhidraProjectManager.<init>` threw
+  `java.awt.AWTError: Can't connect to X11 window server`, failing every open. Seen
+  after a Docker restart left `DISPLAY=:99` without its Xvfb.
+  `tests/live/test_headless_live.py` (fails without the flag).
+
 - The supervisor stops a worker with SIGTERM, then SIGKILL after 0.5 s (`_kill_pid`),
   also while the worker is still starting (a client that disconnects during
   `open_database`).
