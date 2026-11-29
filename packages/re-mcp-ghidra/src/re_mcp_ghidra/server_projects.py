@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 
+from re_mcp_ghidra import project_paths
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.server_url import ServerProgram
 
@@ -81,7 +82,7 @@ def shared_project(target: ServerProgram):
 
     repo = repository(target)
     os.makedirs(SHARED_PROJECTS_DIR, exist_ok=True)
-    locator = ProjectLocator(SHARED_PROJECTS_DIR, target.key)
+    locator = ProjectLocator(project_paths.ghidra_location(SHARED_PROJECTS_DIR), target.key)
     manager = PyGhidraProjectManager()
     if locator.exists():
         return manager.openProject(locator, False, True)

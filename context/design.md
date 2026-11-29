@@ -88,6 +88,23 @@ Upstream's `execute` (RestrictedPython in the supervisor that can only chain
   inside an **existing** project, no import.
 - `list_project_files(project=...)` lists a project's folders/programs (supervisor-side
   read via a worker-less helper is not possible without a JVM; it runs in a worker).
+- Project paths Ghidra refuses (measured 2026-11-29; `re_mcp_ghidra.project_paths`).
+  From 12.1, `GhidraURL.checkValidProjectPath` runs `NamingUtilities.checkName` on
+  every element of the project location (12.0.3 has no such loop), and
+  `ProjectLocator` runs it on the project name: an element starting with `.` or with a
+  character outside letters, digits and `.-=@ _()[]~+` raises
+  `IllegalArgumentException`. That broke binaries under `.tmp/`, names like `.hidden`
+  or `a,b#1`, and the default `GHIDRA_MCP_SHARED_PROJECTS` (`~/.local/share/...`) for
+  every Ghidra Server user. Fix: a refused directory is handed to Ghidra as a symlink
+  `$GHIDRA_MCP_PROJECT_LINKS_DIR/<sha256(realpath)[:16]>` (default
+  `<tmp>/ghidra-mcp-next-<uid>/links`, 0700, owner-checked, stale links replaced with
+  an atomic rename); the files stay in the real directory, so reopening and `.gpr`
+  paths keep working. Measured on 12.2: import, save and reopen through the link all
+  work, and `getExecutablePath` still names the real binary. A refused name becomes
+  `<sanitized>-<sha256(name)[:8]>` with a warning on the open. What is refused is
+  decided by constructing a `ProjectLocator` and catching the error, so the rule
+  follows the loaded Ghidra version. VT source projects and `_vt_source_info` (which
+  reports the real path) use the same mapping.
 
 ## Ghidra Server
 
