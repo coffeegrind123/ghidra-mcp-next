@@ -37,6 +37,11 @@
       "rule": "S007",
       "tool": "version_track_matches",
       "reason": "Its filters (view, kind, correlator, min_similarity, min_confidence, status) are independent and each optional; folding them into one object parameter makes them harder to fill, and the database parameter is added by routing."
+    },
+    {
+      "rule": "S007",
+      "tool": "open_database",
+      "reason": "Only file_path is required; the rest (run_auto_analysis, analysis_timeout_s, keep_open, database_id, force_new, language, compiler_spec, program) are independent options for separate cases (deadline, raw firmware, projects). Folding them into one object parameter makes them harder to fill."
     }
   ]
 }
