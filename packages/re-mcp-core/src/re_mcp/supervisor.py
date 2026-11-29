@@ -245,7 +245,8 @@ class ProxyMCP(FastMCP):
 
             Call after open_database, before any other tool on that database: other
             tools are refused while it opens. Returns {status: "ready", database,
-            processor, function_count, ...}, or the failure that stopped it.
+            processor, function_count, analyzed, warnings, ...}, or the failure that
+            stopped it; analyzed false plus a warning means a deadline cut analysis.
             """
             if databases:
                 return await pool.wait_for_ready_multi(databases)

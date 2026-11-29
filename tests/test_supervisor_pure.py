@@ -822,6 +822,44 @@ class TestBackgroundAnalysis:
         assert worker.metadata["function_count"] == 5
         assert worker.analysis_error is None
 
+    @pytest.mark.asyncio
+    async def test_deadline_passed_to_worker(self):
+        """timeout_s reaches the worker's wait_for_analysis; 0 sends no argument."""
+        pool = _setup_pool([])
+        worker = _add_worker(pool, "db1", {})
+        done = _ok_result({"status": "analysis_complete"})
+
+        pool.proxy_to_worker = AsyncMock(side_effect=[done, _ok_result({})])
+        await pool._background_analysis(worker, mcp_session=None, timeout_s=30)
+        assert pool.proxy_to_worker.call_args_list[0].args[1:] == (
+            "wait_for_analysis",
+            {"timeout_s": 30},
+        )
+
+        pool.proxy_to_worker = AsyncMock(side_effect=[done, _ok_result({})])
+        await pool._background_analysis(worker, mcp_session=None)
+        assert pool.proxy_to_worker.call_args_list[0].args[1:] == ("wait_for_analysis", {})
+
+    @pytest.mark.asyncio
+    async def test_deadline_stop_is_a_warning_not_an_error(self):
+        """A worker result with a warning (deadline hit) becomes a database warning."""
+        pool = _setup_pool([])
+        worker = _add_worker(pool, "db1", {})
+        stopped = _ok_result(
+            {"status": "analysis_timed_out", "completed": False, "warning": "deadline hit"}
+        )
+        info = _ok_result({"function_count": 7, "analyzed": False})
+        pool.proxy_to_worker = AsyncMock(side_effect=[stopped, info])
+
+        await pool._background_analysis(worker, mcp_session=None, timeout_s=2)
+
+        assert worker.analysis_error is None
+        assert worker.warnings == ["deadline hit"]
+        assert worker.metadata["analyzed"] is False
+        status = pool._worker_status(worker, status="ready")
+        assert status["warnings"] == ["deadline hit"]
+        assert status["analyzed"] is False
+
 
 # ---------------------------------------------------------------------------
 # close_for_session
