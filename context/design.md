@@ -142,6 +142,46 @@ Measured 2026-11-29 on Ghidra 12.2 / JDK 25 (`tests/live/test_worker_signals_liv
 - The catalog cache (`re_mcp.catalog_cache`) means a start that only lists tools spawns no
   worker; the first worker is the one `open_database` starts.
 
+## Analysis deadline
+
+Read in source 2026-11-29 (pyghidra in `/opt/mcp/ghidra-mcp-next`, Ghidra 12.2
+`AutoAnalysisManager`, `TimeoutTaskMonitor`; the same API is in 12.0.3 by `javap`).
+
+- Analysis had no deadline. Every path ran `pyghidra.analyze(program)` with
+  `TaskMonitor.DUMMY`, and the supervisor's `wait_for_analysis` awaits the background
+  task with no limit.
+- `pyghidra.analyze` calls `GhidraProgramUtilities.markProgramAnalyzed` after
+  `startAnalysis` returns, **cancelled or not**. Passing it a timing-out monitor would
+  mark a half-analyzed program as analyzed, and the VT tools (which refuse unanalyzed
+  programs) would then run correlators on it.
+- On a cancelled monitor `AutoAnalysisManager.getNextTask` calls `cancelQueuedTasks`
+  and the loop ends after the running task. Analyzers poll the monitor, so one long
+  task can overrun the deadline; it is a stop request, not a kill.
+- `TimeoutTaskMonitor.timeoutIn(ms, MILLISECONDS)` wraps a cancellable adapter
+  (`DUMMY` is replaced); `didTimeout()` says whether the timer fired. `finished()` only
+  drops the callback; the timer still fires later, so `didTimeout()` is read
+  immediately after `startAnalysis` returns.
+
+Design:
+
+- `session.analyze(program, timeout_s=0)` does pyghidra's steps itself (transaction,
+  bundle host reference, `initializeOptions`, `reAnalyzeAll(None)`,
+  `startAnalysis(monitor, True)`) and returns `{completed, timed_out, seconds}`. On a
+  timeout it calls `cancelQueuedTasks()`, commits the transaction (the partial results
+  stay, as when analysis is cancelled in the GUI) and does **not** mark the program
+  analyzed. Only a completed run marks it.
+- Deadline: the argument when > 0, else `GHIDRA_MCP_ANALYSIS_TIMEOUT_S`, else none.
+  Default none: a default deadline would stop large binaries for everyone.
+- Surface: `open_database(analysis_timeout_s)` (passed by the supervisor to the
+  worker's `wait_for_analysis(timeout_s)`), `run_auto_analysis(timeout_s)` (also the
+  selected-analyzer path, which never touches the Analyzed flag) and
+  `reanalyze_range(timeout_s)`. Their results gain `completed`.
+- A timeout is not an error: the program is open and usable, only less analyzed. The
+  supervisor's `wait_for_analysis` result gains `analyzed` (from `get_database_info`)
+  and a warning naming the deadline and saying `run_auto_analysis` continues it.
+- `tests/live/test_analysis_deadline_live.py`; `tests/test_analysis_deadline_pure.py`
+  for the deadline resolution.
+
 ## Scripts
 
 `run_ghidra_script(path, args)` runs any GhidraScript (Java or Python) on the open

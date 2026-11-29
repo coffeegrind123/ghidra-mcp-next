@@ -22,7 +22,7 @@ from re_mcp_ghidra.helpers import (
     compile_filter,
     format_address,
 )
-from re_mcp_ghidra.session import analyze, session
+from re_mcp_ghidra.session import analysis_monitor, analyze, session, timed_out
 
 # Names Ghidra invents.  A function or variable still carrying one has not
 # been looked at by anyone.
@@ -43,13 +43,23 @@ class AnalysisRun(BaseModel):
     functions_after: int = Field(description="Function count after analysis.")
     seconds: float = Field(description="How long analysis took.")
     analyzers: list[str] = Field(description="Analyzers run alone; empty for full analysis.")
+    completed: bool = Field(
+        description=(
+            "False when timeout_s stopped analysis; partial results stay and full "
+            "analysis leaves the program unmarked as analyzed."
+        )
+    )
 
 
-def _run_selected(program, names: list[str]) -> None:
-    """Run the named analyzers once each over the whole program, in a transaction."""
+def _run_selected(program, names: list[str], timeout_s: float) -> bool:
+    """Run the named analyzers once each over the whole program, in a transaction.
+
+    Returns False when the deadline stopped them. The Analyzed flag is never
+    touched here, completed or not.
+    """
     from ghidra.app.script import GhidraScriptUtil  # noqa: PLC0415
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
+    from re_mcp_ghidra.analysis_deadline import resolve_timeout  # noqa: PLC0415
     from re_mcp_ghidra.exceptions import GhidraError  # noqa: PLC0415
     from re_mcp_ghidra.tools.analyzers import manager  # noqa: PLC0415
 
@@ -68,6 +78,7 @@ def _run_selected(program, names: list[str]) -> None:
             )
         chosen.append(analyzer)
 
+    monitor = analysis_monitor(resolve_timeout(timeout_s))
     tx = program.startTransaction("Run analyzers")
     ok = False
     GhidraScriptUtil.acquireBundleHostReference()
@@ -75,11 +86,15 @@ def _run_selected(program, names: list[str]) -> None:
         everything = program.getMemory().getLoadedAndInitializedAddressSet()
         for analyzer in chosen:
             mgr.scheduleOneTimeAnalysis(analyzer, everything)
-        mgr.startAnalysis(TaskMonitor.DUMMY, False)
+        mgr.startAnalysis(monitor, False)
+        hit = timed_out(monitor)
+        if hit:
+            mgr.cancelQueuedTasks()
         ok = True
     finally:
         GhidraScriptUtil.releaseBundleHostReference()
         program.endTransaction(tx, ok)
+    return not hit
 
 
 class FunctionScore(BaseModel):
@@ -156,6 +171,18 @@ def register(mcp: FastMCP) -> None:
                 )
             ),
         ] = [],  # noqa: B006 -- pydantic copies the default; never mutated
+        timeout_s: Annotated[
+            float,
+            Field(
+                ge=0,
+                allow_inf_nan=False,
+                description=(
+                    "Ask analysis to stop after this many seconds; partial results stay "
+                    "and completed is false. 0 uses GHIDRA_MCP_ANALYSIS_TIMEOUT_S, or no "
+                    "deadline. Example: 600"
+                ),
+            ),
+        ] = 0,
     ) -> AnalysisRun:
         """Run Ghidra's auto-analysis again on the open program, and wait.
 
@@ -163,21 +190,23 @@ def register(mcp: FastMCP) -> None:
         picks up the change across the program (reanalyze_range is the cheaper
         choice for one range). With analyzers, only those run; each must support
         one-time runs (list_analyzers: one_time_supported). It blocks this
-        database until done, which takes minutes on large binaries. Returns
-        {functions_before, functions_after, seconds, analyzers}.
+        database until done, which takes minutes on large binaries; timeout_s
+        bounds it. Returns {functions_before, functions_after, seconds, analyzers,
+        completed}.
         """
         program = session.program
         before = program.getFunctionManager().getFunctionCount()
         start = time.monotonic()
         if analyzers:
-            _run_selected(program, analyzers)
+            completed = _run_selected(program, analyzers, timeout_s)
         else:
-            analyze(program)
+            completed = analyze(program, timeout_s)["completed"]
         return AnalysisRun(
             functions_before=before,
             functions_after=program.getFunctionManager().getFunctionCount(),
             seconds=round(time.monotonic() - start, 2),
             analyzers=list(analyzers),
+            completed=completed,
         )
 
     @mcp.tool(annotations=ANNO_READ_ONLY, tags={"analysis"})

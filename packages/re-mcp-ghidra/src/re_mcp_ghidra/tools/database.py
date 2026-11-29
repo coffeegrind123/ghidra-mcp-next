@@ -25,6 +25,9 @@ class OpenDatabaseResult(BaseModel):
     function_count: int = Field(description="Number of functions.")
     memory_block_count: int = Field(description="Number of memory memory_blocks.")
     capabilities: dict[str, bool] = Field(description="Available capabilities.")
+    analyzed: bool = Field(
+        description="Auto-analysis ran to completion (false after a deadline stopped it)."
+    )
     warnings: list[str] = Field(default_factory=list, description="Any warnings.")
 
 
@@ -42,6 +45,9 @@ class DatabaseInfoResult(BaseModel):
     memory_block_count: int = Field(description="Number of memory blocks.")
     entry_point_count: int = Field(description="Number of entry points.")
     capabilities: dict[str, bool] = Field(description="Available capabilities.")
+    analyzed: bool = Field(
+        description="Auto-analysis ran to completion (false after a deadline stopped it)."
+    )
 
 
 class SaveDatabaseResult(BaseModel):
@@ -63,6 +69,8 @@ def register(mcp: FastMCP) -> None:
         program: str = "",
     ) -> OpenDatabaseResult:
         """Open a binary for analysis. Called by the worker on supervisor's behalf."""
+        from ghidra.program.util import GhidraProgramUtilities  # noqa: PLC0415
+
         result = session.open(
             file_path,
             run_auto_analysis=run_auto_analysis,
@@ -86,6 +94,7 @@ def register(mcp: FastMCP) -> None:
             function_count=program.getFunctionManager().getFunctionCount(),
             memory_block_count=len(list(mem.getBlocks())),
             capabilities=session.capabilities,
+            analyzed=bool(GhidraProgramUtilities.isAnalyzed(program)),
             warnings=result.get("warnings", []),
         )
 
@@ -103,8 +112,10 @@ def register(mcp: FastMCP) -> None:
         Use first on a newly opened database to orient. Returns {file_path,
         file_type, processor, compiler_spec, bitness, endian, min_address,
         max_address, image_base, function_count, memory_block_count,
-        entry_point_count, capabilities}.
+        entry_point_count, capabilities, analyzed}.
         """
+        from ghidra.program.util import GhidraProgramUtilities  # noqa: PLC0415
+
         program = session.program
         lang = program.getLanguage()
         mem = program.getMemory()
@@ -131,6 +142,7 @@ def register(mcp: FastMCP) -> None:
             memory_block_count=len(blocks),
             entry_point_count=entry_count,
             capabilities=session.capabilities,
+            analyzed=bool(GhidraProgramUtilities.isAnalyzed(program)),
         )
 
     @mcp.tool(annotations=ANNO_MUTATE, tags={"database"})

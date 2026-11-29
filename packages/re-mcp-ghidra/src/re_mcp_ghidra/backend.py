@@ -160,6 +160,19 @@ class GhidraBackend:
                     )
                 ),
             ] = False,
+            analysis_timeout_s: Annotated[
+                float,
+                Field(
+                    ge=0,
+                    allow_inf_nan=False,
+                    description=(
+                        "With run_auto_analysis: ask analysis to stop after this many "
+                        "seconds. The database is still ready, partly analyzed and not "
+                        "marked analyzed, and wait_for_analysis warns. 0 uses "
+                        "GHIDRA_MCP_ANALYSIS_TIMEOUT_S, or no deadline. Example: 900"
+                    ),
+                ),
+            ] = 0,
             keep_open: Annotated[
                 bool,
                 Field(
@@ -233,6 +246,7 @@ class GhidraBackend:
                 database_id,
                 keep_open,
                 force_new,
+                analysis_timeout_s=analysis_timeout_s,
                 **extra,
             )
 

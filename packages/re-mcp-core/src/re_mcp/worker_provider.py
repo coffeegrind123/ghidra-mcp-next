@@ -91,6 +91,7 @@ _WORKER_META_KEYS = (
     "function_count",
     "memory_block_count",
     "capabilities",
+    "analyzed",
 )
 
 _RFC6570_QUERY_RE = re.compile(r"\{\?([^}]+)\}")
@@ -1319,6 +1320,7 @@ class WorkerPoolProvider(Provider):
         session_id: str | None = None,
         mcp_session: ServerSession | None = None,
         force_new: bool = False,
+        analysis_timeout_s: float = 0.0,
         **backend_kwargs: Any,
     ) -> dict[str, Any]:
         """Spawn a worker subprocess and open a database in it.
@@ -1426,6 +1428,7 @@ class WorkerPoolProvider(Provider):
                 canonical,
                 db_id,
                 run_auto_analysis=run_auto_analysis,
+                analysis_timeout_s=analysis_timeout_s,
                 force_new=force_new,
                 stale_worker=stale_worker,
                 mcp_session=mcp_session,
@@ -1448,6 +1451,7 @@ class WorkerPoolProvider(Provider):
         database_id: str,
         keep_open: bool,
         force_new: bool,
+        analysis_timeout_s: float = 0.0,
         **extra: str,
     ) -> dict:
         """High-level open_database orchestration shared by all backends.
@@ -1470,6 +1474,7 @@ class WorkerPoolProvider(Provider):
             session_id=sid,
             mcp_session=mcp_session,
             force_new=force_new,
+            analysis_timeout_s=analysis_timeout_s,
             **extra,
         )
         await notify_resources_changed()
@@ -1486,6 +1491,7 @@ class WorkerPoolProvider(Provider):
         force_new: bool,
         stale_worker: Worker | None,
         mcp_session: ServerSession | None,
+        analysis_timeout_s: float = 0.0,
         **backend_kwargs: Any,
     ) -> None:
         """Spawn a worker subprocess and open the database in the background.
@@ -1585,7 +1591,9 @@ class WorkerPoolProvider(Provider):
         worker._ready_event.set()
 
         if run_auto_analysis:
-            worker.start_analysis(self._background_analysis(worker, mcp_session))
+            worker.start_analysis(
+                self._background_analysis(worker, mcp_session, timeout_s=analysis_timeout_s)
+            )
 
     async def _session_log(
         self,
@@ -1619,22 +1627,22 @@ class WorkerPoolProvider(Provider):
         self,
         worker: Worker,
         mcp_session: ServerSession | None = None,
+        *,
+        timeout_s: float = 0.0,
     ) -> None:
         """Run auto-analysis on a worker in the background.
 
         Dispatches ``wait_for_analysis`` through the normal proxy path,
-        then refreshes worker metadata.
+        then refreshes worker metadata. *timeout_s* > 0 asks the worker to
+        stop analysis after that long (0: the worker's own default).
         """
         db_id = worker.database_id
 
         try:
             await self._session_log(mcp_session, "info", f"Auto-analysis started for {db_id}")
 
-            result = await self.proxy_to_worker(
-                worker,
-                "wait_for_analysis",
-                {},
-            )
+            args: dict[str, Any] = {"timeout_s": timeout_s} if timeout_s > 0 else {}
+            result = await self.proxy_to_worker(worker, "wait_for_analysis", args)
 
             if result.isError:
                 err_text = _extract_error_text(result, "unknown error")
@@ -1644,6 +1652,14 @@ class WorkerPoolProvider(Provider):
                     mcp_session, "warning", f"Auto-analysis failed for {db_id}: {err_text}"
                 )
                 return
+
+            # A deadline-stopped analysis is not an error: the worker says so in
+            # "warning", which the database then carries in wait_for_analysis.
+            warning = parse_result(result).get("warning")
+            if warning:
+                worker.warnings.append(str(warning))
+                log.warning("Analysis of %s: %s", db_id, warning)
+                await self._session_log(mcp_session, "warning", f"{db_id}: {warning}")
 
             # Refresh metadata (function_count etc. change after analysis).
             info_result = await self.proxy_to_worker(worker, "get_database_info", {})

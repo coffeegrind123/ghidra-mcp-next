@@ -16,6 +16,7 @@ import logging
 import os
 import shutil
 import signal
+import time
 from collections.abc import Callable
 
 from re_mcp_ghidra import project_paths
@@ -469,17 +470,77 @@ class Session:
 session = Session()
 
 
-def analyze(program) -> None:
+def analysis_monitor(timeout_s: float):
+    """A TaskMonitor that cancels itself after *timeout_s* (0: never)."""
+    from ghidra.util.task import TaskMonitor, TimeoutTaskMonitor  # noqa: PLC0415
+    from java.util.concurrent import TimeUnit  # noqa: PLC0415
+
+    if timeout_s <= 0:
+        return TaskMonitor.DUMMY
+    millis = max(1, round(timeout_s * 1000))
+    return TimeoutTaskMonitor.timeoutIn(millis, TimeUnit.MILLISECONDS)
+
+
+def timed_out(monitor) -> bool:
+    """Whether *monitor* (from analysis_monitor) hit its deadline; stops its callback.
+
+    Read right after the work returns: the timer is not cancelled by
+    ``finished()`` and fires later anyway.
+    """
+    if not hasattr(monitor, "didTimeout"):
+        return False
+    hit = bool(monitor.didTimeout())
+    monitor.finished()
+    return hit
+
+
+def analyze(program, timeout_s: float = 0.0) -> dict:
     """Run full auto-analysis on *program* inside its own transaction.
 
     Not ``GhidraProject.analyze``: it opens no transaction and relied on the
     one ``GhidraProject`` holds open, so on a cleanly opened program every
     analyzer write fails with NoTransactionException and analysis silently
     finds a fraction of the code.
-    """
-    import pyghidra  # noqa: PLC0415
 
-    pyghidra.analyze(program)
+    Not ``pyghidra.analyze`` either: it marks the program analyzed even when
+    its monitor was cancelled. These are its steps, with a deadline
+    (*timeout_s*, else GHIDRA_MCP_ANALYSIS_TIMEOUT_S, else none). On a timeout
+    the queued tasks are dropped, the partial results are committed and the
+    program is left unmarked. Returns {completed, timed_out, timeout_s, seconds}.
+    """
+    from ghidra.app.plugin.core.analysis import AutoAnalysisManager  # noqa: PLC0415
+    from ghidra.app.script import GhidraScriptUtil  # noqa: PLC0415
+    from ghidra.program.util import GhidraProgramUtilities  # noqa: PLC0415
+
+    from re_mcp_ghidra.analysis_deadline import resolve_timeout  # noqa: PLC0415
+
+    deadline = resolve_timeout(timeout_s)
+    monitor = analysis_monitor(deadline)
+    start = time.monotonic()
+    hit = False
+
+    tx = program.startTransaction("Analyze")
+    ok = False
+    GhidraScriptUtil.acquireBundleHostReference()
+    try:
+        mgr = AutoAnalysisManager.getAnalysisManager(program)
+        mgr.initializeOptions()
+        mgr.reAnalyzeAll(None)
+        mgr.startAnalysis(monitor, True)
+        hit = timed_out(monitor)
+        if hit:
+            mgr.cancelQueuedTasks()
+        else:
+            GhidraProgramUtilities.markProgramAnalyzed(program)
+        ok = True
+    finally:
+        GhidraScriptUtil.releaseBundleHostReference()
+        program.endTransaction(tx, ok)
+
+    seconds = round(time.monotonic() - start, 2)
+    if hit:
+        log.warning("Auto-analysis stopped at its %g s deadline after %.2f s", deadline, seconds)
+    return {"completed": not hit, "timed_out": hit, "timeout_s": deadline, "seconds": seconds}
 
 
 def _check_language(language: str, compiler_spec: str) -> None:

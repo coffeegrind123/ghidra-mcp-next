@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.analysis_deadline import timeout_warning
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
     ANNO_MUTATE,
@@ -28,13 +31,22 @@ class ReanalyzeRangeResult(BaseModel):
 
     start: str = Field(description="Range start address (hex).")
     end: str = Field(description="Range end address (hex).")
-    status: str = Field(description="Status message.")
+    status: str = Field(
+        description="'analysis_complete', or 'analysis_timed_out' when timeout_s stopped it."
+    )
+    completed: bool = Field(description="False when the deadline stopped analysis early.")
 
 
 class AnalysisCompleteResult(BaseModel):
     """Result of waiting for analysis to complete, with a database summary."""
 
-    status: str = Field(description="Status: 'analysis_complete'.")
+    status: str = Field(description="'analysis_complete' or 'analysis_timed_out'.")
+    completed: bool = Field(
+        description="False when the deadline stopped analysis; the program stays unmarked."
+    )
+    timeout_s: float = Field(description="Deadline that applied, in seconds; 0 for none.")
+    seconds: float = Field(description="How long analysis ran.")
+    warning: str = Field(default="", description="Set when the deadline stopped analysis.")
     function_count: int = Field(description="Number of functions after analysis.")
     memory_block_count: int = Field(description="Number of memory blocks.")
     entry_point_count: int = Field(description="Number of entry points.")
@@ -51,19 +63,38 @@ class AnalysisProblem(BaseModel):
     comment: str = Field(description="Bookmark comment.")
 
 
+TimeoutS = Annotated[
+    float,
+    Field(
+        ge=0,
+        allow_inf_nan=False,
+        description=(
+            "Ask analysis to stop after this many seconds; the partial results stay "
+            "and the program is not marked analyzed. 0 uses GHIDRA_MCP_ANALYSIS_TIMEOUT_S, "
+            "or no deadline. Example: 600"
+        ),
+    ),
+]
+
+
+def _status(outcome: dict) -> str:
+    return "analysis_complete" if outcome["completed"] else "analysis_timed_out"
+
+
 def register(mcp: FastMCP) -> None:
     @mcp.tool(annotations=ANNO_MUTATE, tags={"analysis"})
     @session.require_open
     def reanalyze_range(
         start_address: Address,
         end_address: Address,
+        timeout_s: TimeoutS = 0,
     ) -> ReanalyzeRangeResult:
         """Disassemble from start_address to end_address, then rerun auto-analysis.
 
         Call after patching bytes or creating code so Ghidra picks up the change. The
         disassembly is limited to the range, but the auto-analysis pass that follows
-        covers the whole program, as wait_for_analysis does. Returns start, end and
-        status "analysis_complete".
+        covers the whole program, as wait_for_analysis does. Returns start, end,
+        status "analysis_complete" (or "analysis_timed_out") and completed.
         """
         from ghidra.app.cmd.disassemble import DisassembleCommand  # noqa: PLC0415
         from ghidra.util.task import TaskMonitor  # noqa: PLC0415
@@ -86,27 +117,29 @@ def register(mcp: FastMCP) -> None:
             program.endTransaction(tx_id, False)
             raise GhidraError(f"Failed to reanalyze range: {e}", error_type="AnalysisFailed") from e
 
-        analyze(program)
+        outcome = analyze(program, timeout_s)
 
         return ReanalyzeRangeResult(
             start=format_address(start.getOffset()),
             end=format_address(end.getOffset()),
-            status="analysis_complete",
+            status=_status(outcome),
+            completed=outcome["completed"],
         )
 
     @mcp.tool(annotations=ANNO_MUTATE, tags={"analysis"})
     @session.require_open
-    def wait_for_analysis() -> AnalysisCompleteResult:
+    def wait_for_analysis(timeout_s: TimeoutS = 0) -> AnalysisCompleteResult:
         """Run Ghidra's auto-analysis and wait for it to complete.
 
         Call this after opening a database or making changes (patches, type
         applications) to ensure the program is fully analyzed before querying.
-        Returns a summary of database statistics after analysis finishes.
+        Returns a summary of database statistics after analysis finishes, with
+        completed false and a warning when timeout_s stopped it.
         """
 
         program = session.program
 
-        analyze(program)
+        outcome = analyze(program, timeout_s)
 
         func_mgr = program.getFunctionManager()
         memory = program.getMemory()
@@ -128,7 +161,11 @@ def register(mcp: FastMCP) -> None:
         max_addr = program.getMaxAddress()
 
         return AnalysisCompleteResult(
-            status="analysis_complete",
+            status=_status(outcome),
+            completed=outcome["completed"],
+            timeout_s=outcome["timeout_s"],
+            seconds=outcome["seconds"],
+            warning="" if outcome["completed"] else timeout_warning(outcome["timeout_s"]),
             function_count=func_count,
             memory_block_count=block_count,
             entry_point_count=entry_count,
