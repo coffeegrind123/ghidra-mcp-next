@@ -81,10 +81,35 @@ INDIRECTION (function-pointer tables). The others are `.cold` parts. The analyze
 sets differ only by three analyzers new in 12.2 (`Disassemble`, `Source Language
 Support`, `Variadic Function Signature Override`); the 12.2 change history has no
 entry that names this, the nearest being GP-7084 (OperandReferenceAnalyzer) and
-GP-7090 (Address Table Analyzer). Not bisected (12.1.x would locate it). The functions
+GP-7090 (Address Table Analyzer). The functions
 dropped are the ones that were hardest to match (the old wrong BSim pairs were
 identical-body static functions), so the perfect precision above is partly a smaller,
 easier set.
+
+### Cause (bisected 2026-11-29)
+
+Stock `analyzeHeadless` on the same liblzma: 12.0.3 521, **12.1.4 521**, 12.2 379, so the
+change is in 12.2. Neither changed default explains it (12.2 with `Source Language Support`
+off: 379; with `Variadic Function Signature Override` off: 379). On 12.1.4, turning off
+single analyzers moves the count by at most 6, except `GCC Exception Handlers`: 398.
+
+Source diff (Base-src.zip 12.1.4 vs 12.2), `FrameDescriptionEntry`: 12.1.4 ran
+`CreateFunctionCmd(pcBeginAddr)` for every FDE; 12.2 only schedules disassembly there
+unless a function exists ("pcBeginAddr is not necessarily a function start, but it is
+code"; aimed at `.cold` parts). Deliberate, and there is no option to undo it. Static
+functions reached only through pointer tables lost their only creator, and their callees
+went with them. Of the 142 entries 12.1.4 has and 12.2 lacks, all are disassembled on
+12.2 and 139 carry an INDIRECTION reference from `.eh_frame_hdr`.
+
+Restore measured on 12.2 (post-script): for each `.eh_frame_hdr` target that is an
+instruction and inside **no** function, `CreateFunctionCmd`, then `analyzeChanges`. 707
+targets: 354 not code (FDE records), 218 already inside a function, 135 created. Result
+514 functions (12.1.4: 521), none 12.1.4 lacks. The 7 still missing: 4 `.cold` parts 12.2
+keeps inside their parent (12.1.4 split them off, three named `default`) and 3 jump-only
+blocks inside `lzma_index_hash_decode` and one restored function (one a switch case).
+These are the parts 12.2's change was meant to stop splitting off. Scripts:
+`context/measure/fde/` (git-excluded; `RestoreFdeFunctions.java` is the restore,
+`run.sh` drives `analyzeHeadless`, corpus as in the handoff).
 
 Consequence for the defaults: on 12.2's own function set, bsim beats fuzzy on recall
 at equal precision on both pairs, which passes the spec's adoption rule; on 12.0.3's
