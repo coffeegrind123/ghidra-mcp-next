@@ -189,6 +189,22 @@ Design:
 - `tests/live/test_analysis_deadline_live.py`; `tests/test_analysis_deadline_pure.py`
   for the deadline resolution.
 
+## Functions at unwind-table starts (Ghidra 12.2)
+
+Bisected 2026-11-29 (`context/matching-measurements.md`, "Cause"): 12.2's
+`FrameDescriptionEntry` no longer runs `CreateFunctionCmd` at each FDE start, only
+disassembly, because a start can be a `.cold` part of another function. Static functions
+reached only through pointer tables lost their only creator (liblzma 521 -> 379).
+
+`session.analyze`, after a full analysis that did not hit its deadline, calls
+`restore_fde_functions`: every reference from `.eh_frame` / `.eh_frame_hdr` /
+`__eh_frame` to an instruction that **no function contains** gets `CreateFunctionCmd`,
+then analysis runs again; up to 5 rounds while it creates any. A start inside a function
+is left alone (the `.cold` case 12.2 meant to fix). Older Ghidra creates these itself,
+so nothing is created there. On by default; `GHIDRA_MCP_RESTORE_FDE_FUNCTIONS=0` turns it
+off. `wait_for_analysis` reports `restored_functions`. Not on the selected-analyzer path.
+`tests/live/test_fde_functions_live.py` (system libz: 4 orphans on 12.2 before).
+
 ## Scripts
 
 `run_ghidra_script(path, args)` runs any GhidraScript (Java or Python) on the open
