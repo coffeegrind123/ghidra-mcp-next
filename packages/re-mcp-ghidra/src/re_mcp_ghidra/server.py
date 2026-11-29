@@ -16,6 +16,8 @@ All sync tool functions are dispatched to the main thread via
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import faulthandler
 import importlib
 import logging
@@ -247,6 +249,20 @@ def main():
                 session.close(save=True)
             except Exception:
                 log.exception("Failed to save database on shutdown")
+
+    if mcp_thread.is_alive():
+        # Stopped by a signal while stdin is still open: the MCP thread is
+        # blocked reading it, holding the stdin buffer lock, and interpreter
+        # finalization would abort ("could not acquire lock for <stdin>",
+        # SIGABRT).  Do what finalization would (atexit handlers, among them
+        # JPype's JVM shutdown) and leave without it.
+        log.info("MCP thread still reading stdin; exiting without finalization")
+        atexit._run_exitfuncs()
+        logging.shutdown()
+        for stream in (sys.stdout, sys.stderr):
+            with contextlib.suppress(Exception):
+                stream.flush()
+        os._exit(0)
 
 
 if __name__ == "__main__":

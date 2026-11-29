@@ -122,6 +122,8 @@ Every tool is listed in [docs/tools.md](docs/tools.md).
 | `GHIDRA_MCP_DISABLE_BATCH` | unset | `1` removes `batch` |
 | `GHIDRA_MCP_DISABLE_TOOL_SEARCH` | unset | `1` lists every tool instead of 22 plus search |
 | `GHIDRA_MCP_MAX_WORKERS` | unlimited | Most databases open at once (1-8) |
+| `GHIDRA_MCP_CATALOG_CACHE_DIR` | `$XDG_CACHE_HOME/re-mcp-ghidra/catalog` | Where the tool catalog is cached, so a start without a worker skips the JVM (`tools/list` about 1 s instead of 10). Point it at a writable directory in a sandbox |
+| `GHIDRA_MCP_CATALOG_CACHE` | on | `0` always reads the catalog from a worker |
 | `GHIDRA_MCP_LOG_LEVEL` / `GHIDRA_MCP_LOG_DIR` | `WARNING` / unset | Logging |
 | `RE_MCP_LOG_DIR` | unset | Directory for each worker's stderr log |
 | `GHIDRA_MCP_STALL_DUMP_S` | unset | Diagnosis: when one tool call runs this many seconds, the worker writes every Python and Java thread's stack to its stderr log |

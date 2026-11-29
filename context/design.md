@@ -95,6 +95,29 @@ Programs opened from a shared (server-backed) project support `checkout`, `check
 `undo_checkout`, `get_version_history`. Auth: `GHIDRA_MCP_SERVER_USER` /
 `GHIDRA_MCP_SERVER_PASSWORD` via Ghidra's headless client authenticator.
 
+## Worker signals and startup
+
+Measured 2026-11-29 on Ghidra 12.2 / JDK 25 (`tests/live/test_worker_signals_live.py`).
+
+- The supervisor stops a worker with SIGTERM, then SIGKILL after 0.5 s (`_kill_pid`),
+  also while the worker is still starting (a client that disconnects during
+  `open_database`).
+- Without `-Xrs` the JVM installs its own SIGTERM handler at start, and Python's handler
+  only replaces it once `re_mcp_ghidra.session` is imported. In that window SIGTERM made
+  the JVM exit on its own thread while the main thread was inside JPype: SIGSEGV
+  (`python+0x1259c44`, `JPClass::invokeStatic`) and an `hs_err_pid*.log` in the worker's
+  cwd. 3/10 early disconnects crashed, with or without the catalog cache. The worker now
+  starts the JVM with `-Xrs`, so SIGTERM keeps its default action until `session` installs
+  the save-and-exit handler. Side effect: SIGQUIT kills the worker instead of printing a
+  thread dump (which went to stdout, the MCP channel, and lost the worker anyway); use
+  `GHIDRA_MCP_STALL_DUMP_S` for stacks.
+- SIGTERM to a ready worker whose stdin is still open used to abort after the save:
+  `Fatal Python error: _enter_buffered_busy: could not acquire lock for <stdin>` (the
+  daemon MCP thread is blocked reading stdin), exit -6. `main()` now runs the atexit
+  handlers itself and `os._exit(0)` when the MCP thread is still alive after the join.
+- The catalog cache (`re_mcp.catalog_cache`) means a start that only lists tools spawns no
+  worker; the first worker is the one `open_database` starts.
+
 ## Scripts
 
 `run_ghidra_script(path, args)` runs any GhidraScript (Java or Python) on the open
