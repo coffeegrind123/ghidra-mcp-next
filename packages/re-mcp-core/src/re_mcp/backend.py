@@ -101,6 +101,11 @@ class Backend(Protocol):
         """Module docstring for the ``<scheme>://api/tools.pyi`` resource."""
         ...
 
+    # Optional, not part of the protocol: ``catalog_fingerprint() -> str``, a
+    # string that changes whenever the catalog the workers serve could change
+    # for reasons outside the Python sources (e.g. the engine install).  It goes
+    # into the catalog cache key; see ``re_mcp.catalog_cache``.
+
     @staticmethod
     def list_targets() -> dict:
         """List available analysis targets (processors, languages, etc.).

@@ -134,7 +134,7 @@ Management tools delegate to `WorkerPoolProvider` methods for worker lifecycle a
 - `detach_all(session_id, terminate=True)` detaches a session from all workers under `_lock`. When `terminate=True` (default), workers whose session set becomes empty are shut down; `terminate=False` detaches for bookkeeping only (used by the disconnect callback). Falls back to `shutdown_all()` when session ID is `None`.
 - `build_database_list(include_state, caller_session_id)` returns all open databases with metadata and a `session_count` per entry; when `caller_session_id` is provided, each entry also includes an `attached` flag.
 
-Tool/resource schemas are bootstrapped lazily from a temporary worker on first access. `RoutingTool` and `RoutingTemplate` both set `task_config = TaskConfig(mode="optional")`.
+Tool/resource schemas are bootstrapped lazily on first access: from the on-disk catalog cache (`catalog_cache.py`) when its key matches, otherwise from a temporary worker, whose catalog is then written to the cache. The key hashes the cache format, Python version, schema-library versions, the path/size/mtime of every file in `re_mcp` and the worker package, the `<PREFIX>`/`RE_MCP_` environment (minus the per-run logging variables), and the backend's optional `catalog_fingerprint()` (Ghidra: the install directory and its `application.properties`). A changed key is a different file, so a stale catalog is never served; any cache error is logged and falls back to the worker. `RoutingTool` and `RoutingTemplate` both set `task_config = TaskConfig(mode="optional")`.
 
 All tools except management tools (`open_database`, `close_database`, `save_database`, `list_databases`, `wait_for_analysis`, `list_targets`) require the `database` parameter (the stem ID returned by `open_database` or `list_databases`).
 
@@ -172,6 +172,8 @@ Settings use the `GHIDRA_MCP_` environment variable prefix. The list below uses 
 - `<PREFIX>IDLE_TIMEOUT` — idle auto-shutdown timeout in seconds for auto-spawned daemons (default `300`). Set to `0` to disable. When the daemon has no active HTTP connections, no MCP sessions, no in-flight worker calls, and no proxy keepalive for this duration, it shuts down gracefully. Only affects daemons spawned by the proxy; `<backend> serve` defaults to `0` (use `--idle-timeout=N` to override)
 - `<PREFIX>DISABLE_EXECUTE` — hides the `execute` meta-tool (Python against the Ghidra API) when set to `1`, `true`, `yes`, or `on`
 - `<PREFIX>DISABLE_BATCH` — hides the `batch` meta-tool when set to `1`, `true`, `yes`, or `on`
+- `<PREFIX>CATALOG_CACHE_DIR` — directory for the cached worker catalog (default `$XDG_CACHE_HOME/<state_dir_name>/catalog`, i.e. `~/.cache/re-mcp-ghidra/catalog`). Entries untouched for 30 days are pruned when a new one is written
+- `<PREFIX>CATALOG_CACHE` — `0`, `false`, `no` or `off` disables the catalog cache (every start reads the catalog from a worker)
 - `<PREFIX>DISABLE_TOOL_SEARCH` — disables server-side progressive tool disclosure when set to `1`, `true`, `yes`, or `on`. All tools become directly visible and callable; `search_tools` and `get_schema` meta-tools are removed. Useful with clients that provide their own tool deferral (e.g. Claude Code).
 
 Backend-specific:
@@ -236,6 +238,7 @@ The default limit is 100 for most tools. Some tools use smaller defaults: 50 for
 | `supervisor.py` | Main entry point — creates `ProxyMCP(FastMCP)` with `WorkerPoolProvider`, registers generic management tools. CLI dispatches to direct stdio (default), proxy, daemon, or stop mode |
 | `daemon.py` | Persistent streamable HTTP daemon — runs `ProxyMCP` with bearer token auth and state file for proxy discovery. Workers survive client reconnections |
 | `proxy.py` | Stdio-to-HTTP bridge — auto-spawns the daemon if needed, then forwards MCP messages bidirectionally between stdio and the daemon's HTTP endpoint |
+| `catalog_cache.py` | On-disk cache of the worker catalog (tool/resource/template schemas), keyed by everything that shapes it, so `tools/list` needs no worker |
 | `worker_provider.py` | `WorkerPoolProvider(Provider)` — manages worker subprocesses, exposes tools via `RoutingTool(Tool)` and resources via `RoutingTemplate(ResourceTemplate)` through the native provider chain |
 | `backend.py` | `Backend` protocol and `BackendInfo` dataclass — the Ghidra backend implements this and registers via `re_mcp.backends` entry points |
 | `context.py` | `try_get_context()`, `try_get_session_id()`, and `notify_resources_changed()` — FastMCP context helpers with no backend dependencies, used by supervisor modules |

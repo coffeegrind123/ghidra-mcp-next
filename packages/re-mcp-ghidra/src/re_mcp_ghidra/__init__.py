@@ -84,6 +84,8 @@ def _platform_default_dirs() -> list[str]:
 
 _bootstrapped = False
 
+_REDUCE_SIGNALS_ARG = "-Xrs"
+
 
 # Ghidra Server TLS trust. Since Ghidra 12.2 the client authenticates the
 # server's certificate, and a default Ghidra Server presents a self-issued one,
@@ -142,6 +144,15 @@ def bootstrap():
     _NATIVE_ACCESS_ARG = "--enable-native-access=ALL-UNNAMED"
     if _NATIVE_ACCESS_ARG not in launcher.vm_args:
         launcher.vm_args.append(_NATIVE_ACCESS_ARG)
+    # -Xrs: the JVM must not take SIGTERM/SIGINT/SIGHUP/SIGQUIT.  Its SIGTERM
+    # handler exits the JVM on its own thread while the main thread is inside a
+    # JPype call, so a worker stopped during startup died with SIGSEGV and left
+    # an hs_err_pid*.log in its cwd.  Without it, SIGTERM keeps its default
+    # action until re_mcp_ghidra.session installs the save-and-exit handler.
+    # Side effect: SIGQUIT no longer prints a thread dump (it went to stdout,
+    # the MCP channel, and lost the worker anyway); use GHIDRA_MCP_STALL_DUMP_S.
+    if _REDUCE_SIGNALS_ARG not in launcher.vm_args:
+        launcher.vm_args.append(_REDUCE_SIGNALS_ARG)
     launcher.vm_args.extend(server_trust_vm_args())
     launcher.start()
     log.info("pyghidra bootstrapped successfully")

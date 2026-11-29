@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from fastmcp.server.context import Context
     from mcp.server.session import ServerSession
 
-from re_mcp import ensure_run_id, resolve_log_file
+from re_mcp import catalog_cache, ensure_run_id, resolve_log_file
 from re_mcp.backend import Backend
 from re_mcp.context import notify_resources_changed, try_get_context
 from re_mcp.exceptions import BackendError
@@ -896,18 +896,8 @@ class WorkerPoolProvider(Provider):
         if self._bootstrapped:
             return
 
-        log.debug("Bootstrap: spawning temporary worker to discover schemas")
-        async with Client(self._worker_transport()) as client:
-            log.debug("Bootstrap: temporary worker connected, listing tools/resources")
-            tools = (await client.list_tools_mcp()).tools
-            resources = (await client.list_resources_mcp()).resources
-            templates = (await client.list_resource_templates_mcp()).resourceTemplates
-        log.debug(
-            "Bootstrap: discovered %d tools, %d resources, %d templates",
-            len(tools),
-            len(resources),
-            len(templates),
-        )
+        catalog = await self._load_catalog()
+        tools, resources, templates = catalog.tools, catalog.resources, catalog.templates
 
         # Build RoutingTool instances (skip tools promoted to management level).
         # Worker tools that the supervisor exposes as its own management tools
@@ -942,6 +932,56 @@ class WorkerPoolProvider(Provider):
             )
 
         self._bootstrapped = True
+
+    async def _discover_catalog(self) -> catalog_cache.Catalog:
+        log.debug("Bootstrap: spawning temporary worker to discover schemas")
+        async with Client(self._worker_transport()) as client:
+            log.debug("Bootstrap: temporary worker connected, listing tools/resources")
+            tools = (await client.list_tools_mcp()).tools
+            resources = (await client.list_resources_mcp()).resources
+            templates = (await client.list_resource_templates_mcp()).resourceTemplates
+        log.debug(
+            "Bootstrap: discovered %d tools, %d resources, %d templates",
+            len(tools),
+            len(resources),
+            len(templates),
+        )
+        return catalog_cache.Catalog(tools=tools, resources=resources, templates=templates)
+
+    def _catalog_key(self) -> str | None:
+        """Cache key for this backend's catalog, or ``None`` when caching is off or fails."""
+        info = self._backend_info
+        if catalog_cache.disabled(info.env_prefix):
+            return None
+        try:
+            return catalog_cache.compute_key(
+                env_prefix=info.env_prefix,
+                packages=("re_mcp", info.worker_module.split(".")[0]),
+                fingerprint=getattr(self._backend, "catalog_fingerprint", None),
+            )
+        except Exception as e:
+            log.warning("Catalog cache off: key failed: %s: %s", type(e).__name__, e)
+            return None
+
+    async def _load_catalog(self) -> catalog_cache.Catalog:
+        """The worker catalog: from the on-disk cache when its key matches, else a worker.
+
+        A cold start otherwise spawns a worker (and the backend engine) only to
+        read schemas; see ``re_mcp.catalog_cache``.
+        """
+        info = self._backend_info
+        key = await asyncio.to_thread(self._catalog_key)
+        if key is None:
+            return await self._discover_catalog()
+
+        directory = catalog_cache.cache_dir(info.env_prefix, info.state_dir_name)
+        cached = await asyncio.to_thread(catalog_cache.load, directory, key)
+        if cached is not None:
+            return cached
+
+        catalog = await self._discover_catalog()
+        await asyncio.to_thread(catalog_cache.store, directory, key, catalog)
+        return catalog
 
     # ------------------------------------------------------------------
     # Provider interface: tools

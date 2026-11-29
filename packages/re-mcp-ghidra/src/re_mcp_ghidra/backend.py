@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import Field
@@ -100,6 +102,20 @@ class GhidraBackend:
             env_prefix="GHIDRA_MCP_",
             state_dir_name="re-mcp-ghidra",
         )
+
+    @staticmethod
+    def catalog_fingerprint() -> str:
+        """The Ghidra install the worker would run, for the catalog cache key.
+
+        Switching installs (or upgrading one in place) re-reads the catalog from
+        a worker, which also proves the new install starts.
+        """
+        ghidra_dir = find_ghidra_dir()
+        if ghidra_dir is None:
+            return "ghidra=none"
+        props = Path(ghidra_dir) / "Ghidra" / "application.properties"
+        digest = hashlib.sha256(props.read_bytes()).hexdigest() if props.is_file() else "none"
+        return f"ghidra={os.path.realpath(ghidra_dir)}:{digest}"
 
     @staticmethod
     def build_instructions(transform: ToolTransform) -> str:
