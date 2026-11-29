@@ -48,6 +48,7 @@ from fastmcp import FastMCP
 from pydantic import Field
 from re_mcp.helpers import format_address, paginate, parse_address
 
+from re_mcp_ghidra import project_paths
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import ANNO_MUTATE, ANNO_READ_ONLY
 from re_mcp_ghidra.session import session
@@ -783,7 +784,10 @@ def _open_local_source(gpr: str, source_program: str, consumer):
     from ghidra.framework.model import DomainFile, ProjectLocator  # noqa: PLC0415
     from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
-    locator = ProjectLocator(os.path.dirname(gpr), os.path.basename(gpr).removesuffix(".gpr"))
+    locator = ProjectLocator(
+        project_paths.ghidra_location(os.path.dirname(gpr)),
+        os.path.basename(gpr).removesuffix(".gpr"),
+    )
     # Read-only and lock-free: the source worker keeps its project open.
     project_data = DefaultProjectData(locator, False, False)
     try:
@@ -988,7 +992,10 @@ def register(mcp: FastMCP) -> None:
         if opened is not None and opened < 1:
             opened = int(df.getLatestVersion())
         return {
-            "project": os.path.join(str(locator.getLocation()), str(locator.getName()) + ".gpr"),
+            "project": os.path.join(
+                project_paths.physical(str(locator.getLocation())),
+                str(locator.getName()) + ".gpr",
+            ),
             "program": session._program_path,
             "changed": bool(program.isChanged()),
             "can_save": bool(program.canSave()),

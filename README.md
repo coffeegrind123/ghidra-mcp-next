@@ -101,7 +101,7 @@ return n
 
 | Source | `open_database` arguments |
 |---|---|
-| A binary | `file_path="/path/bin"`: imported into `/path/ghidra_projects/` |
+| A binary | `file_path="/path/bin"`: imported into `/path/ghidra_projects/` (a file name Ghidra refuses, such as `.hidden`, gets a safe project name; the open's warning names it) |
 | An existing project | `file_path="/path/proj.gpr", program="/folder/prog"` (`list_project_files` lists them) |
 | A Ghidra Server | `file_path="ghidra://host[:port]/repository/folder/prog"`, then `checkout_file` before editing (`list_repository_files` lists the paths) |
 | Share a local one | open it, then `add_to_repository(repository="ghidra://host/repository/folder")`; `create_repository` makes a new repository |
@@ -117,6 +117,7 @@ Every tool is listed in [docs/tools.md](docs/tools.md).
 | `GHIDRA_MCP_SERVER_CACERTS` | unset | CA or server certificate (.pem/.crt/.cer/.der/.jks) to trust for Ghidra Server TLS; needed on Ghidra 12.2+ for a server with a self-issued certificate |
 | `GHIDRA_MCP_SERVER_TRUST_LOOPBACK` | unset | `1` accepts any certificate from a Ghidra Server on 127.0.0.1 (12.2+); only where every local account is trusted |
 | `GHIDRA_MCP_SHARED_PROJECTS` | `~/.local/share/ghidra-mcp-next/shared` | Local projects bound to server repositories |
+| `GHIDRA_MCP_PROJECT_LINKS_DIR` | `<tmp>/ghidra-mcp-next-<uid>/links` | Ghidra 12.1+ refuses a project path with an element starting with `.` or holding characters other than letters, digits and `.-=@ _()[]~+`; such a project directory is opened through a symlink here (the files stay in place). Must be a path Ghidra accepts, owned by this user |
 | `GHIDRA_MCP_SCRIPT_DIRS` | unset | Extra GhidraScript directories (`:`-separated), searched before `~/ghidra_scripts` and Ghidra's own |
 | `GHIDRA_MCP_DISABLE_EXECUTE` | unset | `1` removes `execute` (arbitrary Python in the server) |
 | `GHIDRA_MCP_DISABLE_BATCH` | unset | `1` removes `batch` |

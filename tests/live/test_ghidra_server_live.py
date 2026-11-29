@@ -173,7 +173,7 @@ async def _scenario(work: Path) -> dict[str, Any]:
         "GHIDRA_INSTALL_DIR": GHIDRA,
         "GHIDRA_MCP_SERVER_USER": USER,
         "GHIDRA_MCP_SERVER_PASSWORD": DEFAULT_PASSWORD,
-        "GHIDRA_MCP_SHARED_PROJECTS": str(work / "shared"),
+        "GHIDRA_MCP_SHARED_PROJECTS": str(work / ".local" / "shared"),
     }
     supervisor = Path(sys.executable).with_name("re-mcp-ghidra")
     out: dict[str, Any] = {}

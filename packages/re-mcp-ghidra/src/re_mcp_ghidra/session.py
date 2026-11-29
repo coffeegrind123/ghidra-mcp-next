@@ -18,6 +18,7 @@ import shutil
 import signal
 from collections.abc import Callable
 
+from re_mcp_ghidra import project_paths
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.server_url import GHIDRA_URL_SCHEME, ServerProgram, parse_server_url
 
@@ -128,7 +129,7 @@ class Session:
                         error_type="InvalidArgument",
                     )
                 project, prog, consumer = self._open_binary(
-                    path, force_new, language, compiler_spec
+                    path, force_new, language, compiler_spec, warnings
                 )
 
             if run_auto_analysis:
@@ -169,7 +170,7 @@ class Session:
         if not program_path.startswith("/"):
             program_path = "/" + program_path
 
-        location = os.path.dirname(gpr_path)
+        location = project_paths.ghidra_location(os.path.dirname(gpr_path))
         name = os.path.basename(gpr_path)[: -len(_PROJECT_EXT)]
         try:
             project = pyghidra.open_project(location, name, create=False)
@@ -307,15 +308,26 @@ class Session:
         return self._project.getProjectData().getFile(self._program_path)
 
     @staticmethod
-    def _open_binary(path: str, force_new: bool, language: str, compiler_spec: str):
-        """Import *path* into ``<dir>/ghidra_projects/<name>`` (or reopen it)."""
+    def _open_binary(
+        path: str, force_new: bool, language: str, compiler_spec: str, warnings: list[str]
+    ):
+        """Import *path* into ``<dir>/ghidra_projects/<name>`` (or reopen it).
+
+        A directory or name Ghidra refuses goes through :mod:`project_paths`.
+        """
         import pyghidra  # noqa: PLC0415
         from java.io import File  # noqa: PLC0415
 
         binary_dir = os.path.dirname(path)
-        binary_name = os.path.basename(path)
         project_dir = os.path.join(binary_dir, _PROJECT_SUBDIR)
         os.makedirs(project_dir, exist_ok=True)
+        location = project_paths.ghidra_location(project_dir)
+        binary_name, renamed = project_paths.project_name(os.path.basename(path))
+        if renamed:
+            warnings.append(
+                f"Ghidra refuses {os.path.basename(path)!r} as a project name; the project "
+                f"and program are named {binary_name!r} (program path /{binary_name})."
+            )
 
         if force_new:
             gpr = os.path.join(project_dir, binary_name + _PROJECT_EXT)
@@ -326,7 +338,7 @@ class Session:
                 shutil.rmtree(rep)
             log.info("force_new: removed existing project files")
 
-        project = pyghidra.open_project(project_dir, binary_name, create=True)
+        project = pyghidra.open_project(location, binary_name, create=True)
         try:
             program_path = "/" + binary_name
             if project.getProjectData().getFile(program_path) is None:
