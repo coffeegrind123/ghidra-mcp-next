@@ -116,7 +116,85 @@ at equal precision on both pairs, which passes the spec's adoption rule; on 12.0
 larger set it failed the close pair. Decide only after scoring on a common set (score
 12.0.3's results restricted to 12.2's 177/184, or re-run 12.0.3 with this harness).
 
+## Common set, 12.0.3 vs 12.2 with the FDE restore (2026-11-29)
+
+Same corpus, truth and harness on both versions (12.2 with `restore_fde_functions`,
+83353cb). `measure.py` now also writes `<method>_names.json` (scored / correct / wrong
+names), and `score_common.py` scores runs on the names every run scored. With the restore,
+12.2 scores the same sets as 12.0.3 again (267 and 296; the far-pair common set is 266),
+so the 177/184 tables above are superseded. Precision / recall on the common set:
+
+| Method | far 12.0.3 | far 12.2 | close 12.0.3 | close 12.2 |
+|---|---|---|---|---|
+| fid_specific | 1.000 / 0.026 | 1.000 / 0.026 | 1.000 / 0.145 | 1.000 / 0.145 |
+| fuzzy | 0.986 / 0.271 | 0.987 / 0.282 | 1.000 / 0.220 | 1.000 / 0.216 |
+| vt | 1.000 / 0.462 | 1.000 / 0.444 | 1.000 / 0.527 | 1.000 / 0.517 |
+| bsim (confidence >= 10) | 0.988 / 0.902 | 0.992 / 0.902 | 0.996 / 0.831 | 1.000 / 0.831 |
+| auto_version_track | 1.000 / 0.342 | 1.000 / 0.342 | 0.985 / 0.439 | 0.985 / 0.446 |
+
+Wrong pairs: bsim's on both versions include the identical-body pair `lzip_decoder_end`
+/ `block_decoder_end` (confidence 12.4; no body-based matcher can tell them apart). Its
+real mistakes: 12.0.3 `stream_decoder_mt_get_progress` (far, confidence 57) and
+`get_progress` (close, 50); 12.2 a `.cold` part (far, 15.4, outside the common set).
+fuzzy's one: `lzma_crc32` (far, both versions).
+
+Against the adoption rule (bsim recall higher at precision >= fuzzy's): passes on both
+pairs on 12.2 and on the far pair on 12.0.3; fails the close pair on 12.0.3 by one pair
+(0.996 vs 1.000) while recalling 3.8x as many functions.
+
+## Cross-compiler pair and a large library (Ghidra 12.2, 2026-11-29)
+
+Downloaded builds only, nothing compiled.
+
+- **gcc -> clang:** liblzma 5.8.4, Debian (GCC 16.2.0) -> OpenMandriva Cooker
+  `lib64lzma5-5.8.4-8-omv2690` (clang 23.1.2) with its `-debuginfo` RPM (build IDs
+  match). OpenMandriva's library carries `.gnu_debugdata` (MiniDebugInfo: an
+  xz-compressed symtab with 230 LOCAL function names), which Ghidra's ELF loader reads: the
+  first run matched everything by name (1.000 / 1.000 for vt, bsim, auto_version_track) and
+  was discarded. The target was rerun with that section removed (`objcopy
+  --remove-section .gnu_debugdata`, build ID unchanged); `measure.py` now refuses a target
+  with `.symtab` or `.gnu_debugdata`. RPM 4.20 payloads (stripped cpio, `07070X`) need the
+  RPM header to extract; the extractor used was a throwaway script.
+- **Large library:** sqlite 3.40.1-2+deb12u2 -> 3.46.1-7+deb13u2 (Debian, both GCC;
+  2682 / 2812 debug functions, 2031 scored).
+
+| Method | gcc -> clang P / R (256) | s | sqlite P / R (2031) | s |
+|---|---|---|---|---|
+| fid_specific | - / 0.000 | 2.0 | 0.993 / 0.071 | 6.8 |
+| fuzzy | - / 0.000 | 9.3 | 0.998 / 0.437 | 110.2 |
+| vt | 0.979 / 0.371 | 2.3 | 0.996 / 0.795 | 22.0 |
+| bsim (confidence >= 10) | 0.961 / 0.570 | 17.0 | 0.993 / 0.941 | 61.4 |
+| auto_version_track | 1.000 / 0.336 | 3.3 | 1.000 / 0.656 | 39.0 |
+
+- Across compilers fuzzy finds nothing (one match in total, not a scored function): its
+  similarity is over the instruction bytes, which the compiler rewrites. bsim's 6 wrong
+  pairs are near-twins (`lzma_mf_bt4_find` / `bt3_find`, `hc_find_func` /
+  `bt_find_func`, `lzma_mf_bt4_skip`, `lzma_lzip_decoder_init`).
+- sqlite: bsim recalls 2.15x what fuzzy does and is faster at this size (61 s vs 110 s:
+  fuzzy's scoring grows with the number of unmatched functions). Its 14 wrong pairs
+  include 4 fts3/fts5 `xCreate` / `xConnect` methods at score 1.0 (identical bodies); the
+  rest range from confidence 16 to 572, so no confidence cut helps (cut 12: recall 0.39,
+  precision 0.988). fuzzy's 2 wrong: `sqlite3_errcode`, `sqlite3VdbeAddOp4Int`.
+- The `match_functions` description's "slow; finds about 3x what fuzzy finds" is wrong
+  at this size: bsim is the faster of the two from a few thousand functions.
+
+Rule check over all six measurements (bsim recall higher at precision >= fuzzy's): passes
+liblzma far (both versions) and close (12.2); fails liblzma close on 12.0.3 by one pair
+and sqlite (0.993 vs 0.998); across compilers fuzzy returns nothing to compare.
+
 ## Decisions
+
+- **2026-11-29: bsim is the recommended engine for changed functions; fid_specific stays
+  the default.** On the six measurements above bsim recalls 2-4x what fuzzy does (and is
+  the only similarity method across compilers) at precision 0.5 points lower at most; the
+  adoption rule failed only on liblzma close on 12.0.3 (one pair) and sqlite, and the user
+  accepted bsim on the evidence. Not the default: `propagate_documentation` renames on its
+  own, where exact hashes are the only method near 1.0 everywhere, and bsim clears the
+  target's undo history. fuzzy stays for when that history must survive. The
+  `match_functions` description and the ghidra-re skill say so; the old "slow" claim is
+  gone (bsim is faster than fuzzy at about 2000 functions).
+
+Earlier (superseded where they conflict):
 
 - **fuzzy stays the default fuzzy engine.** The spec's rule was "adopt bsim if
   it beats fuzzy on recall at >= equal precision". Recall: bsim 3-4x higher on
