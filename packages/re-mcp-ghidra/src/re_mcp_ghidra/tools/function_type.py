@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Annotated
 
 from fastmcp import FastMCP
@@ -20,6 +21,32 @@ from re_mcp_ghidra.helpers import (
     resolve_function,
 )
 from re_mcp_ghidra.session import session
+
+
+def _parse_prototype(program, decl: str):
+    """Parse a C function declaration, including conventions CParser rejects.
+
+    CParser reads ``__stdcall``/``__fastcall``, varargs and noreturn
+    attributes, but fails on ``__thiscall`` (measured on 12.2).  On a parse
+    error, a calling convention of the program's compiler spec named in the
+    declaration is taken out, the rest parsed, and the convention set after.
+    """
+    from ghidra.app.util.cparser.C import CParser  # noqa: PLC0415
+
+    dtm = program.getDataTypeManager()
+    try:
+        return CParser(dtm).parse(decl)
+    except Exception as first:
+        names = [str(m.getName()) for m in program.getCompilerSpec().getCallingConventions()]
+        for name in names:
+            pattern = rf"(?<![\w]){re.escape(name)}(?![\w])"
+            if not re.search(pattern, decl):
+                continue
+            parsed = CParser(dtm).parse(re.sub(pattern, " ", decl, count=1))
+            parsed.setCallingConvention(name)
+            return parsed
+        raise first
+
 
 # ---------------------------------------------------------------------------
 # Models
@@ -119,14 +146,23 @@ def register(mcp: FastMCP) -> None:
     ) -> SetFunctionTypeResult:
         """Set a function's full C prototype (return + args + calling convention).
 
-        Parses a C function declaration and applies it to the function.
+        Parses a C function declaration and applies all of it: return type,
+        parameters, varargs, a calling convention when one is named (otherwise
+        the current one stays), and noreturn when declared (never cleared). The
+        function keeps its name; use rename_function for that. Returns the old
+        and new signatures.
 
         Args:
             address: Address or name of the function.
-            type_string: C function declaration, e.g. "int foo(int a, char *b)".
+            type_string: C function declaration, e.g. "int foo(int a, char *b)",
+                "int __stdcall f(int a, ...)", "void __attribute__((noreturn)) die(int code)".
         """
-        from ghidra.app.util.cparser.C import CParser  # noqa: PLC0415
+        from ghidra.app.cmd.function import (  # noqa: PLC0415
+            ApplyFunctionSignatureCmd,
+            FunctionRenameOption,
+        )
         from ghidra.program.model.data import FunctionDefinitionDataType  # noqa: PLC0415
+        from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
 
         func = resolve_function(address)
         program = session.program
@@ -134,16 +170,13 @@ def register(mcp: FastMCP) -> None:
 
         old_signature = func.getPrototypeString(False, False) or ""
 
-        # Parse the type string using CParser — ensure it ends with a semicolon
-        dtm = program.getDataTypeManager()
-        parser = CParser(dtm)
         decl = type_string.rstrip()
         if not decl.endswith(";"):
             decl += ";"
 
         tx_id = program.startTransaction("Set function type")
         try:
-            parsed_dt = parser.parse(decl)
+            parsed_dt = _parse_prototype(program, decl)
 
             if not isinstance(parsed_dt, FunctionDefinitionDataType):
                 raise GhidraError(
@@ -151,33 +184,22 @@ def register(mcp: FastMCP) -> None:
                     error_type="InvalidArgument",
                 )
 
-            # Apply the parsed function definition to the function
-            from ghidra.program.model.listing.Function import FunctionUpdateType  # noqa: PLC0415
-            from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
-
-            ret_type = parsed_dt.getReturnType()
-            func.setReturnType(ret_type, SourceType.USER_DEFINED)
-
-            # Apply parameters
-            from ghidra.program.model.listing import ParameterImpl  # noqa: PLC0415
-            from java.util import ArrayList  # noqa: PLC0415
-
-            java_params = ArrayList()
-            for arg in parsed_dt.getArguments():
-                java_params.add(
-                    ParameterImpl(
-                        arg.getName() or "",
-                        arg.getDataType(),
-                        program,
-                    )
-                )
-
-            func.replaceParameters(
-                java_params,
-                FunctionUpdateType.DYNAMIC_STORAGE_ALL_PARAMS,
-                True,
+            # The whole declaration: return type, parameters, varargs, the
+            # calling convention when one is named (else the current one stays),
+            # and noreturn when declared (C cannot say "returns", so it is never
+            # cleared).  The function keeps its name.
+            cmd = ApplyFunctionSignatureCmd(
+                func.getEntryPoint(),
+                parsed_dt,
                 SourceType.USER_DEFINED,
+                False,
+                FunctionRenameOption.NO_CHANGE,
             )
+            if not cmd.applyTo(program):
+                raise GhidraError(
+                    f"Failed to set function type: {cmd.getStatusMsg()}",
+                    error_type="SetTypeFailed",
+                )
 
             program.endTransaction(tx_id, True)
         except GhidraError:
