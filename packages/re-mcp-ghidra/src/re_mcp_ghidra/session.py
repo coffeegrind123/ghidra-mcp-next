@@ -518,6 +518,7 @@ def analyze(program, timeout_s: float = 0.0) -> dict:
     monitor = analysis_monitor(deadline)
     start = time.monotonic()
     hit = False
+    restored = 0
 
     tx = program.startTransaction("Analyze")
     ok = False
@@ -527,6 +528,16 @@ def analyze(program, timeout_s: float = 0.0) -> dict:
         mgr.initializeOptions()
         mgr.reAnalyzeAll(None)
         mgr.startAnalysis(monitor, True)
+        if _restore_fde_enabled():
+            for _round in range(_FDE_RESTORE_ROUNDS):
+                if monitor.isCancelled():
+                    break
+                made = restore_fde_functions(program)
+                if not made:
+                    break
+                restored += made
+                program.flushEvents()
+                mgr.startAnalysis(monitor, True)
         hit = timed_out(monitor)
         if hit:
             mgr.cancelQueuedTasks()
@@ -538,9 +549,68 @@ def analyze(program, timeout_s: float = 0.0) -> dict:
         program.endTransaction(tx, ok)
 
     seconds = round(time.monotonic() - start, 2)
+    if restored:
+        log.info("Created %d functions at unwind-table starts", restored)
     if hit:
         log.warning("Auto-analysis stopped at its %g s deadline after %.2f s", deadline, seconds)
-    return {"completed": not hit, "timed_out": hit, "timeout_s": deadline, "seconds": seconds}
+    return {
+        "completed": not hit,
+        "timed_out": hit,
+        "timeout_s": deadline,
+        "seconds": seconds,
+        "restored_functions": restored,
+    }
+
+
+# Blocks holding DWARF unwind tables (ELF, Mach-O). Their references to code are
+# FDE start addresses (pc_begin), written by Ghidra's GCC exception-handler analyzer.
+_FDE_BLOCKS = (".eh_frame", ".eh_frame_hdr", "__eh_frame")
+_FDE_RESTORE_ROUNDS = 5
+ENV_RESTORE_FDE = "GHIDRA_MCP_RESTORE_FDE_FUNCTIONS"
+
+
+def _restore_fde_enabled() -> bool:
+    return os.environ.get(ENV_RESTORE_FDE, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def restore_fde_functions(program) -> int:
+    """Create a function at each FDE start that is code and inside no function.
+
+    Ghidra 12.2 stopped creating functions at FDE starts (it only disassembles
+    there, since a start may be a ``.cold`` part of another function), so static
+    functions reached only through pointer tables were never made functions
+    (liblzma: 521 functions on 12.1.4, 379 on 12.2, 514 with this). A start that
+    an existing function already contains is left alone: that is the ``.cold``
+    case. Older Ghidra creates them itself, so this finds nothing there. Runs in
+    the caller's transaction. Returns how many functions it created.
+    """
+    from ghidra.app.cmd.function import CreateFunctionCmd  # noqa: PLC0415
+    from ghidra.program.model.address import AddressSet  # noqa: PLC0415
+
+    blocks = [b for b in program.getMemory().getBlocks() if b.getName() in _FDE_BLOCKS]
+    if not blocks:
+        return 0
+
+    listing = program.getListing()
+    refs = program.getReferenceManager()
+    starts = set()
+    for block in blocks:
+        sources = refs.getReferenceSourceIterator(
+            AddressSet(block.getStart(), block.getEnd()), True
+        )
+        for src in sources:
+            for ref in refs.getReferencesFrom(src):
+                to = ref.getToAddress()
+                if to.isMemoryAddress() and not any(b.contains(to) for b in blocks):
+                    starts.add(to)
+
+    made = 0
+    for to in sorted(starts, key=lambda a: a.getOffset()):
+        if listing.getInstructionAt(to) is None or listing.getFunctionContaining(to) is not None:
+            continue
+        if CreateFunctionCmd(to).applyTo(program):
+            made += 1
+    return made
 
 
 def _check_language(language: str, compiler_spec: str) -> None:

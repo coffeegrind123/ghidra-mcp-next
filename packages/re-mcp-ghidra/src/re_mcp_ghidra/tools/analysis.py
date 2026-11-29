@@ -47,6 +47,13 @@ class AnalysisCompleteResult(BaseModel):
     timeout_s: float = Field(description="Deadline that applied, in seconds; 0 for none.")
     seconds: float = Field(description="How long analysis ran.")
     warning: str = Field(default="", description="Set when the deadline stopped analysis.")
+    restored_functions: int = Field(
+        default=0,
+        description=(
+            "Functions created at unwind-table (FDE) starts that analysis left as bare "
+            "code (Ghidra 12.2+); GHIDRA_MCP_RESTORE_FDE_FUNCTIONS=0 turns this off."
+        ),
+    )
     function_count: int = Field(description="Number of functions after analysis.")
     memory_block_count: int = Field(description="Number of memory blocks.")
     entry_point_count: int = Field(description="Number of entry points.")
@@ -166,6 +173,7 @@ def register(mcp: FastMCP) -> None:
             timeout_s=outcome["timeout_s"],
             seconds=outcome["seconds"],
             warning="" if outcome["completed"] else timeout_warning(outcome["timeout_s"]),
+            restored_functions=outcome["restored_functions"],
             function_count=func_count,
             memory_block_count=block_count,
             entry_point_count=entry_count,
