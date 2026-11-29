@@ -49,15 +49,16 @@ Algorithm = Annotated[
         description=(
             "How to match. fid_specific (default) keeps operand constants: fewest false "
             "matches. fid_full masks constants, so it also matches code relinked at other "
-            "addresses. exact_bytes requires identical bytes. fuzzy: exact fid_specific "
-            "matches first, then the rest by similarity score (changed functions; review "
-            "the scores). vt: Ghidra Version Tracking, identical code and identical "
-            "symbol names as seeds, then "
-            "matches through matched callers, callees and data. bsim: the same seeds, "
-            "then BSim decompiler similarity, pairs under confidence 10 dropped (slow; "
-            "finds about 3x what fuzzy finds, with more wrong pairs). vt and bsim open a Version Tracking "
-            "session on the target, which clears its undo history. "
-            'Example: "fid_full"'
+            "addresses. exact_bytes requires identical bytes. For changed functions use "
+            "bsim: identical code and identical symbol names as seeds, then BSim "
+            "decompiler similarity (pairs under confidence 10 dropped); it finds 2-4x what "
+            "fuzzy finds at about 1% more wrong pairs, and is the only similarity method "
+            "that works across compilers. vt: the same seeds, then matches through "
+            "matched callers, callees and data. vt and bsim open a Version Tracking "
+            "session on the target, which clears its undo history; when that history "
+            "must survive, use fuzzy: exact fid_specific matches first, then the rest by "
+            "instruction-byte similarity (same compiler only; review the scores). "
+            'Example: "bsim"'
         )
     ),
 ]
@@ -632,8 +633,8 @@ def register_matching_tools(mcp: FastMCP, pool: WorkerPoolProvider) -> None:
 
         Use when a new build or a related binary contains functions you already
         documented. Matches named source functions as match_functions does (by
-        unique hash, or also by similarity with algorithm="fuzzy"), copies the data types their prototypes and locals
-        use, then applies everything to the target as ONE change: one undo step
+        unique hash, or also by similarity with algorithm="bsim"), copies the data
+        types their prototypes and locals use, then applies everything to the target as ONE change: one undo step
         "MCP: propagate from <source>"; any error rolls all of it back. Save the
         target afterwards. Returns {matched, applied: {field: count}, skipped:
         [{address, field, reason}], types_added, ambiguous, dry_run, undo_name,
