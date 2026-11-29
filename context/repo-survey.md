@@ -89,12 +89,18 @@ Ported:
 | decompile timeout_s | e3ba0fb |
 | Decompiler variable edits by storage, verified read-back, edit_decompiler_variables (atomic); EditDisplaced for the measured silent neighbour deletion | 1af139e |
 | set_function_prototype applies the calling convention, varargs and noreturn (ApplyFunctionSignatureCmd, name kept) and accepts `__thiscall` (taken out before CParser, set after) | 2b29476 |
-| Analysis deadline: open_database analysis_timeout_s, run_auto_analysis / reanalyze_range timeout_s, GHIDRA_MCP_ANALYSIS_TIMEOUT_S; a stopped run keeps partial results and is not marked analyzed (pyghidra.analyze marks it either way) | uncommitted |
+| Analysis deadline: open_database analysis_timeout_s, run_auto_analysis / reanalyze_range timeout_s, GHIDRA_MCP_ANALYSIS_TIMEOUT_S; a stopped run keeps partial results and is not marked analyzed (pyghidra.analyze marks it either way) | d6892e1 |
 
 Found while testing 12.2 (not from either repo): Ghidra 12.2 clients reject a Ghidra
 Server's self-issued certificate; GHIDRA_MCP_SERVER_CACERTS / _TRUST_LOOPBACK (bf97d1c).
 
 | Version Tracking inside the destination worker (source read-only from its saved project): version_track, version_track_correlate, version_track_matches (one-to-one best view), apply_version_tracking, auto_version_track, close_version_track; match_functions algorithm vt / bsim (BSim pairs under confidence 10 dropped). Measured facts in design.md "Version Tracking"; numbers in matching-measurements.md (fuzzy stays the default) | 89e4fdc |
 
-Left: MAYBE items in the spec (set_function_prototype and the analysis deadline done); a cross-compiler
-pair and a large library for the §3.5 numbers.
+Found while measuring 12.2 (not from either repo): 12.2 stopped creating functions at FDE
+starts; `restore_fde_functions` brings them back (83353cb). The §3.5 numbers now include a
+gcc/clang pair and a large library; bsim is the recommended engine for changed code
+(a8426cc, `matching-measurements.md`).
+
+Left: MAYBE items in the spec: `list_names` space/underscore, processor-context read-back
+after commit, ParallelDecompiler, cross-database xrefs, list_vtable, read_pointers,
+decompiled-mode diff (set_function_prototype and the analysis deadline done).
