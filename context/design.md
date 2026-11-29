@@ -139,6 +139,13 @@ Measured 2026-11-29 on Ghidra 12.2 / JDK 25 (`tests/live/test_worker_signals_liv
   `Fatal Python error: _enter_buffered_busy: could not acquire lock for <stdin>` (the
   daemon MCP thread is blocked reading stdin), exit -6. `main()` now runs the atexit
   handlers itself and `os._exit(0)` when the MCP thread is still alive after the join.
+- The shutdown save runs **before** that join. The join used to come first, and with stdin
+  open it always took its 5 s timeout, so the supervisor's SIGKILL (0.5 s after SIGTERM in
+  `_kill_pid`) landed before the save and the edits were lost
+  (`test_supervisor_kill_saves_open_database`). A job that SIGTERM interrupted has already
+  ended its transaction aborted, so nothing half-applied is saved. Measured on 12.2: the
+  save takes 0.03 s for `true`, and the first save of a fully analyzed bash (2747
+  functions) takes 0.17 s, well inside the 0.5 s.
 - The catalog cache (`re_mcp.catalog_cache`) means a start that only lists tools spawns no
   worker; the first worker is the one `open_database` starts.
 

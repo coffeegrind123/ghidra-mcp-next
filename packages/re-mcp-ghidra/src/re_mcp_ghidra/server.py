@@ -239,16 +239,24 @@ def main():
     except (KeyboardInterrupt, SystemExit):
         log.info("Main thread shutting down")
     finally:
-        mcp_thread.join(timeout=5)
-
+        # Save before joining the MCP thread. After SIGTERM with stdin still
+        # open that thread stays blocked reading it, so the join takes its full
+        # timeout, and the supervisor SIGKILLs 0.5 s after SIGTERM. The executor
+        # has stopped, so no job is running; an interrupted job's transaction
+        # was already ended (aborted) by its own cleanup, so nothing is saved
+        # half-applied.
         from re_mcp_ghidra.session import session  # noqa: PLC0415
 
         if session.is_open():
             log.info("Saving database on shutdown: %s", session.current_path)
+            started = time.monotonic()
             try:
                 session.close(save=True)
             except Exception:
                 log.exception("Failed to save database on shutdown")
+            log.info("Shutdown save took %.2f s", time.monotonic() - started)
+
+        mcp_thread.join(timeout=5)
 
     if mcp_thread.is_alive():
         # Stopped by a signal while stdin is still open: the MCP thread is
