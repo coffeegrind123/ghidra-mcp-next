@@ -52,6 +52,45 @@ The wrong pairs left at >= 10 are mostly identical-body functions
 `index_tree_node_end`: same code, so no matcher can tell them apart by body)
 plus `lzma_crc32` and `get_progress`.
 
+## Ghidra 12.2 (measured 2026-11-29)
+
+Same corpus, harness and truth, on Ghidra 12.2 / JDK 25 after the VT import-space fix
+(5564399). The harness now skips `EXTERNAL:` pairs, which `auto_version_track` returns
+since that fix (imports are never scored functions). Nothing else ran during the runs.
+
+| Method | 5.4.1->5.8.1 P / R (177 scored) | 5.8.1->5.8.4 P / R (184 scored) |
+|---|---|---|
+| fid_specific | 1.000 / 0.034 | 1.000 / 0.109 |
+| fuzzy | 1.000 / 0.316 | 1.000 / 0.212 |
+| vt | 1.000 / 0.576 | 1.000 / 0.647 |
+| bsim (confidence >= 10) | 1.000 / 0.961 | 1.000 / 0.929 |
+| auto_version_track | 1.000 / 0.497 | 1.000 / 0.560 |
+
+**Not comparable with the 12.0.3 tables above: the scored set is smaller.** Ghidra
+12.2's own auto-analysis creates far fewer functions on this library. Stock
+`analyzeHeadless` and this server agree on each version (5.4.1 build):
+
+| | getFunctionCount | non-external | debug-truth functions with no function |
+|---|---|---|---|
+| 12.0.3 (stock and ours) | 521 | 487 | 0 |
+| 12.2 (stock and ours) | 379 | 345 | 135 of the 348 unique ones |
+
+127 of the 135 are `LOCAL` (static) functions that 12.2 did disassemble but did not
+make functions: no function contains them, and their only references are DATA /
+INDIRECTION (function-pointer tables). The others are `.cold` parts. The analyzer
+sets differ only by three analyzers new in 12.2 (`Disassemble`, `Source Language
+Support`, `Variadic Function Signature Override`); the 12.2 change history has no
+entry that names this, the nearest being GP-7084 (OperandReferenceAnalyzer) and
+GP-7090 (Address Table Analyzer). Not bisected (12.1.x would locate it). The functions
+dropped are the ones that were hardest to match (the old wrong BSim pairs were
+identical-body static functions), so the perfect precision above is partly a smaller,
+easier set.
+
+Consequence for the defaults: on 12.2's own function set, bsim beats fuzzy on recall
+at equal precision on both pairs, which passes the spec's adoption rule; on 12.0.3's
+larger set it failed the close pair. Decide only after scoring on a common set (score
+12.0.3's results restricted to 12.2's 177/184, or re-run 12.0.3 with this harness).
+
 ## Decisions
 
 - **fuzzy stays the default fuzzy engine.** The spec's rule was "adopt bsim if
