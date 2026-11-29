@@ -182,3 +182,33 @@ def test_sigterm_saves_open_database(tmp_path):
     address, _pid = asyncio.run(_rename_then_sigterm(binary, tmp_path))
     assert not list(tmp_path.glob("hs_err_pid*.log"))
     assert asyncio.run(_name_at(binary, tmp_path, address)) == "renamed_before_sigterm"
+
+
+async def _rename_then_supervisor_kill(binary: Path, tmp_path: Path) -> str:
+    """Rename, then stop the worker the way the supervisor does (``_kill_pid``)."""
+    from re_mcp.worker_provider import _kill_pid  # noqa: PLC0415
+
+    env = {**os.environ, "GHIDRA_INSTALL_DIR": GHIDRA}
+    transport = StdioTransport(
+        sys.executable, ["-m", "re_mcp_ghidra.server"], env=env, cwd=str(tmp_path)
+    )
+    async with Client(transport, timeout=600) as client:
+        await client.call_tool("open_database", {"file_path": str(binary)})
+        renamed = await client.call_tool(
+            "rename_function", {"address": "entry", "new_name": "renamed_before_kill"}
+        )
+        await _kill_pid(_worker_child_pid())
+        return renamed.structured_content["address"]
+
+
+@linux_only
+def test_supervisor_kill_saves_open_database(tmp_path):
+    """SIGTERM then SIGKILL 0.5 s later, stdin still open: the edit is saved.
+
+    The worker used to wait up to 5 s for its MCP thread (blocked reading stdin)
+    before saving, so the supervisor's SIGKILL always came first.
+    """
+    binary = tmp_path / "sample"
+    shutil.copy(SAMPLE, binary)
+    address = asyncio.run(_rename_then_supervisor_kill(binary, tmp_path))
+    assert asyncio.run(_name_at(binary, tmp_path, address)) == "renamed_before_kill"
