@@ -85,6 +85,7 @@ def _platform_default_dirs() -> list[str]:
 _bootstrapped = False
 
 _REDUCE_SIGNALS_ARG = "-Xrs"
+_HEADLESS_ARG = "-Djava.awt.headless=true"
 
 
 # Ghidra Server TLS trust. Since Ghidra 12.2 the client authenticates the
@@ -153,6 +154,12 @@ def bootstrap():
     # the MCP channel, and lost the worker anyway); use GHIDRA_MCP_STALL_DUMP_S.
     if _REDUCE_SIGNALS_ARG not in launcher.vm_args:
         launcher.vm_args.append(_REDUCE_SIGNALS_ARG)
+    # pyghidra's headless launcher leaves java.awt.headless to Ghidra, which
+    # sets it at runtime after AWT has already read DISPLAY.  A stale DISPLAY
+    # (a stopped Xvfb, a closed SSH forward) then failed every open with
+    # "AWTError: Can't connect to X11 window server".
+    if _HEADLESS_ARG not in launcher.vm_args:
+        launcher.vm_args.append(_HEADLESS_ARG)
     launcher.vm_args.extend(server_trust_vm_args())
     launcher.start()
     log.info("pyghidra bootstrapped successfully")
