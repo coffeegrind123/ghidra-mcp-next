@@ -207,6 +207,9 @@ async def _scenario(binary: Path) -> dict[str, Any]:
             "get_xrefs_to", address=out["import"]["address"]
         )
         out["import_refs_by_name"] = await rec.tool("get_xrefs_to", address=out["import"]["name"])
+        out["import_refs_context"] = await rec.tool(
+            "get_xrefs_to", address=out["import"]["name"], context_lines=1
+        )
         out["analysis"] = await _analysis_cases(rec, first, second)
         out["extras"] = await _extras_cases(rec, first, second)
         out["lists"] = await _list_cases(rec, second)
@@ -980,6 +983,19 @@ def test_import_addresses_keep_their_space(run):
         refs = run[key]
         assert refs["is_error"] is False, (key, refs)
         assert refs["total"] >= 1, (key, run["import"], refs)
+        assert all("context" not in item for item in refs["items"])
+
+
+def test_xref_context_lines(run):
+    # Each call's decompiled line names the import; one line either side of it.
+    refs = run["import_refs_context"]
+    name = run["import"]["name"]
+    calls = [item for item in refs["items"] if item["is_call"]]
+    assert calls, refs
+    for item in calls:
+        texts = [c["text"] for c in item["context"]]
+        assert 1 <= len(texts) <= 3, item
+        assert any(name in text for text in texts), (name, item)
 
 
 def test_analysis_tools(run):
