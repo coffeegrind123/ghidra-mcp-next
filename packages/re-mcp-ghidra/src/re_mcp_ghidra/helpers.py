@@ -308,6 +308,39 @@ def read_memory(memory, addr, size: int) -> bytes:
     return bytes(b & 0xFF for b in buf)
 
 
+# Relocations reach at most this far before the byte they cover (an 8-byte pointer).
+_MAX_RELOCATION_REACH = 16
+
+
+def relocation_warnings(program, addr, length: int) -> list[str]:
+    """Warn about applied relocations a write of *length* bytes at *addr* overlaps.
+
+    Ghidra's original-file export restores relocated bytes to the file's own bytes
+    before writing (OriginalFileExporter, 12.0-12.2), so a patch over one is lost
+    from the exported binary unless it is exported with relocations="keep".
+    """
+    from ghidra.program.model.address import AddressSet  # noqa: PLC0415
+    from ghidra.program.model.reloc import Relocation  # noqa: PLC0415
+
+    applied = {Relocation.Status.APPLIED, Relocation.Status.APPLIED_OTHER}
+    start = addr.getOffset()
+    end = start + length
+    lo = addr.subtractWrap(min(_MAX_RELOCATION_REACH, start))
+    found = []
+    for reloc in program.getRelocationTable().getRelocations(AddressSet(lo, addr.add(length - 1))):
+        here = reloc.getAddress().getOffset()
+        if reloc.getStatus() not in applied or here + max(reloc.getLength(), 1) <= start:
+            continue
+        if here < end:
+            found.append(format_address(here))
+    if not found:
+        return []
+    return [
+        f"overlaps the relocation at {', '.join(found)}: export_program's original format "
+        'restores relocated bytes, so this patch is only written with relocations="keep".'
+    ]
+
+
 def write_memory(program, addr, data: bytes, *, label: str = "Write bytes") -> None:
     """Write bytes to Ghidra memory within a transaction.
 

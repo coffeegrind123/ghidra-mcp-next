@@ -18,6 +18,7 @@ from re_mcp_ghidra.helpers import (
     Address,
     format_address,
     read_memory,
+    relocation_warnings,
     resolve_address,
 )
 from re_mcp_ghidra.session import session
@@ -45,6 +46,10 @@ class PatchAsmResult(BaseModel):
     listing: list[str] = Field(
         default_factory=list,
         description="The instructions now in the listing, as 'address: text'.",
+    )
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Problems the patch did not stop, such as overlapping a relocation.",
     )
 
 
@@ -149,8 +154,8 @@ def register(mcp: FastMCP) -> None:
         Destructive: the bytes are replaced and the new instructions are
         disassembled in place (code units they overlap are cleared first). Use
         assemble_instruction for a dry run, patch_bytes for raw hex. Returns
-        address, instruction, old_bytes, new_bytes, length, patched and listing
-        (the instructions now there).
+        address, instruction, old_bytes, new_bytes, length, patched, listing
+        (the instructions now there) and warnings (e.g. a relocation overlapped).
         """
         from ghidra.app.plugin.assembler import Assemblers  # noqa: PLC0415
 
@@ -182,4 +187,5 @@ def register(mcp: FastMCP) -> None:
             length=len(assembled),
             patched=True,
             listing=listing,
+            warnings=relocation_warnings(program, addr, len(assembled)),
         )
