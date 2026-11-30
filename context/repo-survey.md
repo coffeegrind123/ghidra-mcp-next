@@ -101,6 +101,20 @@ starts; `restore_fde_functions` brings them back (83353cb). The §3.5 numbers no
 gcc/clang pair and a large library; bsim is the recommended engine for changed code
 (a8426cc, `matching-measurements.md`).
 
-Left: MAYBE items in the spec: `list_names` space/underscore, processor-context read-back
-after commit, ParallelDecompiler, cross-database xrefs, list_vtable, read_pointers,
-decompiled-mode diff (set_function_prototype and the analysis deadline done).
+MAYBE items measured (12.2):
+
+- `list_names` space/underscore: Ghidra refuses spaces in symbol names
+  (`InvalidInputException`), and labels made from string content (DEX `strings::`) are
+  stored underscored, so a filter with a space matched nothing. A space in the filter now
+  also matches `_`. ELF/PE `s_` labels are dynamic and never listed by `list_names`.
+- Processor-context read-back after commit: not reproduced (set, commit, `getValue` in a
+  later transaction gives the value); now a live test on every CI version.
+- ParallelDecompiler: 6.9x on 5000 functions, identical C; ported for
+  `decompile_functions` and `search_decompiled` (design.md "Parallel decompiles").
+
+Found while measuring: an all-digit address with a leading zero (Ghidra's own
+`str(Address)` form, `00104330`) was read as decimal and silently hit another address;
+it is now hex.
+
+Left: cross-database xrefs, list_vtable, read_pointers, decompiled-mode diff (demand
+only).
