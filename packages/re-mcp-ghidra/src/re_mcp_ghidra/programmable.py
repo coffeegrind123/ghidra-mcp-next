@@ -64,6 +64,8 @@ NOT_IN_TRANSACTION = frozenset(
         "reanalyze_range",
         "run_auto_analysis",
         "set_image_base",
+        # GzfExporter cannot lock the program while a transaction is open.
+        "export_program",
         "run_ghidra_script",
         "checkout_file",
         "checkin_file",
