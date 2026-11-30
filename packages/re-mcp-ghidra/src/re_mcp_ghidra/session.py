@@ -18,6 +18,7 @@ import os
 import shutil
 import signal
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 
 from re_mcp_ghidra import project_paths
@@ -31,13 +32,43 @@ _PROJECT_EXT = ".gpr"
 
 
 DECOMPILER_MAX_PAYLOAD_MB = 100
+# Completed decompiles kept for the current program revision (each holds its
+# HighFunction and token tree, up to a few MB for a large function).
+DECOMPILE_CACHE_SIZE = 64
 
 
 class _SharedDecompiler:
-    """The shared DecompInterface, with per-call open/dispose made harmless."""
+    """The shared DecompInterface, with per-call open/dispose made harmless.
+
+    Completed results are cached per function for the program's current
+    modification number, which every change bumps (renames, types, comments,
+    inside an open transaction too; a rollback moves it on as well; measured on
+    12.2), so a hit is always the decompile of the program as it is now. A repeat
+    of a large function cost 0.2-2 s each time before (/bin/ls). Failed and
+    timed-out results are not kept.
+    """
 
     def __init__(self, iface) -> None:
         self._iface = iface
+        self._cache: OrderedDict[str, object] = OrderedDict()
+        self._revision = -1
+
+    def decompileFunction(self, func, timeout_s, monitor):
+        revision = int(func.getProgram().getModificationNumber())
+        if revision != self._revision:
+            self._cache.clear()
+            self._revision = revision
+        key = str(func.getEntryPoint())
+        hit = self._cache.get(key)
+        if hit is not None:
+            self._cache.move_to_end(key)
+            return hit
+        result = self._iface.decompileFunction(func, timeout_s, monitor)
+        if result is not None and result.decompileCompleted():
+            self._cache[key] = result
+            while len(self._cache) > DECOMPILE_CACHE_SIZE:
+                self._cache.popitem(last=False)
+        return result
 
     def openProgram(self, program) -> bool:
         return True
@@ -46,6 +77,7 @@ class _SharedDecompiler:
         pass
 
     def close(self) -> None:
+        self._cache.clear()
         self._iface.dispose()
 
     def __getattr__(self, name: str):
@@ -308,8 +340,8 @@ class Session:
         (grabFromProgram), reused by every tool: starting a decompiler process
         per call made each decompile ~14x slower, and without the program's
         options some functions decompiled differently from Ghidra itself.
-        decompileFunction clears the instance's cache, so it stays correct
-        after edits and undo. Tools run on the main thread one at a time, so a
+        Completed decompiles are cached for the current program revision (see
+        _SharedDecompiler), so they stay correct after edits and undo. Tools run on the main thread one at a time, so a
         single instance needs no pool. Callers' dispose()/openProgram() are
         no-ops; it is disposed when the program closes or is re-opened.
         """

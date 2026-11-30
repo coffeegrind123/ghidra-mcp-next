@@ -306,6 +306,14 @@ categories and about containers that now clip a grown member (Ghidra grows an em
 member of a non-packed structure only over undefined bytes, both via resolve and
 replaceDataType).
 
+## Decompile cache
+
+`_SharedDecompiler.decompileFunction` keeps the last 64 completed results for the
+program's modification number. Measured on 12.2: every change bumps it (rename, type
+add and edit, comment; inside an open transaction too; a rollback moves it on), and a
+decompile does not. A repeat of a large /bin/ls function cost 0.2-2 s each time; a hit
+is free. Failed or timed-out results are not cached.
+
 ## Scripts
 
 `run_ghidra_script(path, args)` runs any GhidraScript (Java or Python) on the open

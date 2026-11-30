@@ -386,6 +386,32 @@ return out
 """
 
 
+# The shared decompiler caches per program revision: a repeat decompile of the largest
+# function returns the same text, and an edit (rename) shows up at once.
+DECOMPILE_CACHE = """
+import time
+fm = program.getFunctionManager()
+f = max(fm.getFunctions(True), key=lambda g: g.getBody().getNumAddresses())
+at = hex(f.getEntryPoint().getOffset())
+
+def timed():
+    t0 = time.perf_counter()
+    code = tools.decompile_function(address=at)["decompiled_code"]
+    return code, (time.perf_counter() - t0) * 1000
+
+first, first_ms = timed()
+again, again_ms = timed()
+tools.rename_function(address=at, new_name="cache_probe_fn")
+renamed, _ = timed()
+return {
+    "same": first == again,
+    "first_ms": first_ms,
+    "again_ms": again_ms,
+    "rename_seen": "cache_probe_fn(" in renamed,
+}
+"""
+
+
 # Three declarations in one header: every one must land in the program.
 MULTI_DECL_HEADER = """
 typedef struct hdr_a { int x; int y; } hdr_a_t;
@@ -845,6 +871,9 @@ async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
         database=rec.database,
         read_only=True,
         code=SPACED_LABEL.replace("START", repr(second["start"])),
+    )
+    out["decompile_cache"] = await rec(
+        "execute", database=rec.database, read_only=True, timeout_s=300, code=DECOMPILE_CACHE
     )
     out["parse_category"] = await rec(
         "execute", database=rec.database, read_only=True, code=PARSE_IN_CATEGORY
@@ -1717,3 +1746,13 @@ def test_parse_into_a_category_replaces_in_place(run):
     assert x["decl_fields"] == ["fd", "flags", "peer", "more"], x
     assert x["decl"]["type_name"] == "pc_conn"
     assert x["bad_category"]["error_type"] == "InvalidArgument", x["bad_category"]
+
+
+def test_decompile_cache_is_exact(run):
+    res = run["lists"]["decompile_cache"]
+    assert res["is_error"] is False, res
+    x = res["result"]
+    assert x["same"] is True
+    assert x["rename_seen"] is True, "an edit must invalidate the cached decompile"
+    # A cache hit skips the decompiler process entirely.
+    assert x["again_ms"] < max(5.0, x["first_ms"] / 4), x
