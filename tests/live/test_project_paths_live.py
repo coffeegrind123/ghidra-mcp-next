@@ -83,6 +83,18 @@ async def _scenario(work: Path) -> dict[str, Any]:
             p.name for p in (work / "plain" / "ghidra_projects").glob("*.gpr")
         )
 
+        # A file changed after its import: re-opening it warns that the project
+        # holds the old analysis (bytes appended still load as the same ELF).
+        changed = binary("stale", "prog")
+        first_open = await open_ready(changed)
+        if not first_open.get("is_error"):
+            await call("close_database", database=first_open["database"])
+            with changed.open("ab") as fh:
+                fh.write(b"\0rebuilt")
+            out["stale"] = stale = await open_ready(changed)
+            if not stale.get("is_error"):
+                await call("close_database", database=stale["database"])
+
         # A binary under a dot directory: edit, save, close, reopen.
         hidden = binary(".hidden", "sample")
         out["hidden"] = opened = await open_ready(hidden, run_auto_analysis=True)
@@ -152,6 +164,17 @@ def test_refused_file_names_open_with_a_warning(run, key):
     opened = run[key]
     assert not opened.get("is_error"), json.dumps(opened)
     assert any("project name" in w for w in opened.get("warnings", [])), json.dumps(opened)
+
+
+def test_changed_binary_warns_on_reopen(run):
+    stale = _get(run, "stale")
+    assert not stale.get("is_error"), json.dumps(stale)
+    assert any("changed since it was imported" in w for w in stale.get("warnings", [])), json.dumps(
+        stale
+    )
+    # The unchanged binary re-opens without that warning.
+    reopened = _get(run, "reopened")
+    assert not any("changed since" in w for w in reopened.get("warnings", [])), json.dumps(reopened)
 
 
 def test_renamed_projects_stay_distinct(run):
