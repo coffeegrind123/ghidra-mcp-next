@@ -58,7 +58,15 @@ async def dispatch_to_main(fn: Callable[..., Any], *args: Any, **kwargs: Any) ->
 # Reusable Annotated type aliases for tool parameters
 # ---------------------------------------------------------------------------
 
-Address = Annotated[str, Field(description="Address (hex string, decimal, or symbol name).")]
+Address = Annotated[
+    str,
+    Field(
+        description=(
+            'Address: hex with 0x ("0x401000") or zero-padded as Ghidra prints it '
+            '("00401000"), decimal, or a symbol name.'
+        )
+    ),
+]
 Offset = Annotated[int, Field(description="Pagination offset.", ge=0)]
 Limit = Annotated[int, Field(description="Maximum number of results.", ge=1)]
 FilterPattern = Annotated[str, Field(description="Optional regex to filter results.")]
@@ -112,6 +120,7 @@ def parse_address(addr: str | int) -> int:
 
     Accepts:
     - Hex with prefix: "0x401000"
+    - Zero-padded digits, as Ghidra prints addresses: "00401000" (hex)
     - Decimal (pure digits): "4198400"
     - Bare hex (fallback): "4010a0"
 
@@ -129,6 +138,10 @@ def parse_address(addr: str | int) -> int:
         return int(addr, 16)
 
     if addr.isdigit():
+        # Ghidra prints addresses zero-padded and without 0x ("00104330"); no one
+        # writes a decimal with leading zeros, so read that form as hex.
+        if len(addr) > 1 and addr[0] == "0":
+            return int(addr, 16)
         return int(addr)
 
     if HEX_RE.match(addr):

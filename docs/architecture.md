@@ -201,9 +201,10 @@ Mutation tools return the previous state of modified items (e.g. `old_comment`, 
 Addresses are the most common parameter type. The `parse_address` function in backend helpers accepts multiple formats to minimize friction for LLM callers. Resolution order:
 
 1. `"0x401000"` — hex with `0x` prefix (unambiguous, tried first)
-2. `"4198400"` — decimal (all-digit strings are always decimal)
-3. `"main"` — symbol name (resolved via the backend's name database)
-4. `"4010a0"` — bare hex fallback (last resort; reached only when the string is not pure digits and is not a known symbol)
+2. `"00401000"` — hex: an all-digit string with a leading zero is the zero-padded form Ghidra prints (`str(Address)`, the listing)
+3. `"4198400"` — decimal (any other all-digit string)
+4. `"main"` — symbol name (resolved via the backend's name database)
+5. `"4010a0"` — bare hex fallback (last resort; reached only when the string is not pure digits and is not a known symbol)
 
 Symbol names are checked before bare hex so that names like `add`, `dead`, or `cafe` resolve to the named symbol rather than being parsed as hexadecimal. Use the `0x` prefix for explicit hex (e.g. `0xADD` instead of `add`).
 
