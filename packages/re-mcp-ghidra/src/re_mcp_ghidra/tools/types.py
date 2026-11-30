@@ -25,6 +25,7 @@ from re_mcp_ghidra.helpers import (
     resolve_address,
 )
 from re_mcp_ghidra.session import session
+from re_mcp_ghidra.tools.c_source import Category
 
 
 class TypeInfoResult(BaseModel):
@@ -53,6 +54,11 @@ class ParseTypeResult(BaseModel):
     kind: str
     status: str
     types: list[str] = Field(description="Every type the declaration added (nested ones too).")
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Same-named types left elsewhere, and structures that now clip a "
+        "changed member.",
+    )
 
 
 class ApplyTypeResult(BaseModel):
@@ -200,17 +206,19 @@ def register(mcp: FastMCP) -> None:
                 "Example: 'struct point { int x; int y; };'"
             ),
         ],
+        category: Category = "",
     ) -> ParseTypeResult:
         """Parse one C type declaration and add the resulting type to the program.
 
         Defines a complete struct, enum or typedef in one call; use create_structure or
         create_enum to start an empty type. parse_c_source runs the same parser and also
         reports typedef as a kind. Returns type_name, size, kind (struct, union, enum or
-        other) and status "parsed".
+        other), status "parsed" and warnings. With category, a type of the same name
+        there is replaced in place.
         """
         from re_mcp_ghidra.tools.c_source import kind_of, parse_c_declarations  # noqa: PLC0415
 
-        dt, names = parse_c_declarations(declaration)
+        dt, names, warnings = parse_c_declarations(declaration, category)
         kind = kind_of(dt)
         return ParseTypeResult(
             type_name=str(dt.getName()),
@@ -218,6 +226,7 @@ def register(mcp: FastMCP) -> None:
             kind=kind if kind != "typedef" else "other",
             status="parsed",
             types=names,
+            warnings=warnings,
         )
 
     @mcp.tool(annotations=ANNO_MUTATE, tags={"types"})

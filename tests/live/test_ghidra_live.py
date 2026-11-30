@@ -340,6 +340,52 @@ return out
 """
 
 
+# parse_c_source / parse_type_declaration with a category: a struct that lives in
+# /pc_cat is replaced in place (same id); without one, a root duplicate is made and
+# the result says so; an embedding struct whose member is now too short is reported.
+PARSE_IN_CATEGORY = """
+import json
+from ghidra.program.model.data import (
+    CategoryPath, DataTypeConflictHandler, IntegerDataType, StructureDataType,
+)
+dtm = program.getDataTypeManager()
+s = StructureDataType(CategoryPath("/pc_cat"), "pc_conn", 0)
+s.add(IntegerDataType.dataType, "fd", None)
+old = dtm.addDataType(s, DataTypeConflictHandler.DEFAULT_HANDLER)
+h = StructureDataType(CategoryPath("/pc_other"), "pc_holder", 0)
+h.add(old, "c", None)
+h.add(IntegerDataType.dataType, "tail", None)
+dtm.addDataType(h, DataTypeConflictHandler.DEFAULT_HANDLER)
+old_id = dtm.getID(old)
+
+out = {"root": tools.parse_c_source(source="struct pc_conn { int fd; int flags; };")}
+out["root_made"] = dtm.getDataType("/pc_conn") is not None
+out["cat"] = tools.parse_c_source(
+    source="struct pc_conn { int fd; int flags; struct pc_peer *peer; }; "
+    "struct pc_peer { int x; };",
+    category="/pc_cat",
+)
+now = dtm.getDataType("/pc_cat/pc_conn")
+out["same_id"] = dtm.getID(now) == old_id
+out["fields"] = [str(c.getFieldName()) for c in now.getComponents()]
+out["peer_in_cat"] = dtm.getDataType("/pc_cat/pc_peer") is not None
+out["peer_in_root"] = dtm.getDataType("/pc_peer") is not None
+out["decl"] = tools.parse_type_declaration(
+    declaration="struct pc_conn { int fd; int flags; void *peer; int more; };",
+    category="pc_cat",
+)
+out["decl_fields"] = [
+    str(c.getFieldName()) for c in dtm.getDataType("/pc_cat/pc_conn").getComponents()
+]
+try:
+    tools.parse_c_source(source="struct pc_bad { int x; };", category="no//good")
+    out["bad_category"] = None
+except Exception as exc:
+    out["bad_category"] = json.loads(str(exc))
+return out
+"""
+
+
 # Three declarations in one header: every one must land in the program.
 MULTI_DECL_HEADER = """
 typedef struct hdr_a { int x; int y; } hdr_a_t;
@@ -799,6 +845,9 @@ async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
         database=rec.database,
         read_only=True,
         code=SPACED_LABEL.replace("START", repr(second["start"])),
+    )
+    out["parse_category"] = await rec(
+        "execute", database=rec.database, read_only=True, code=PARSE_IN_CATEGORY
     )
     out["apply_signatures"] = await rec(
         "execute",
@@ -1651,3 +1700,20 @@ def test_apply_function_signatures(run):
     assert len(bundled["applied"]) <= 3
     assert x["missing"]["error_type"] == "NotFound"
     assert "generic_clib_64" in x["missing"]["error"]
+
+
+def test_parse_into_a_category_replaces_in_place(run):
+    res = run["lists"]["parse_category"]
+    assert res["is_error"] is False, res
+    x = res["result"]
+    # Without a category: a root duplicate, and the result names the other one.
+    assert x["root_made"] is True
+    assert any("/pc_cat/pc_conn" in w for w in x["root"]["warnings"]), x["root"]
+    # With one: the existing type is replaced (same id) and what it uses moves with it.
+    assert x["same_id"] is True
+    assert x["fields"] == ["fd", "flags", "peer"]
+    assert x["peer_in_cat"] is True and x["peer_in_root"] is False
+    assert any("pc_holder" in w for w in x["cat"]["warnings"]), x["cat"]
+    assert x["decl_fields"] == ["fd", "flags", "peer", "more"], x
+    assert x["decl"]["type_name"] == "pc_conn"
+    assert x["bad_category"]["error_type"] == "InvalidArgument", x["bad_category"]
