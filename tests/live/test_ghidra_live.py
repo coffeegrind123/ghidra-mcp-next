@@ -543,7 +543,7 @@ dtm = program.getDataTypeManager()
 dtm.addDataType(StructureDataType(CategoryPath("/probe"), "TypeProbe", 4),
                 DataTypeConflictHandler.REPLACE_HANDLER)
 out = {}
-for text in ("int", "char[16]", "int *[4]", "uint32_t", "longlong", "/probe/TypeProbe",
+for text in ("int", "char[16]", "int *[4]", "uint32_t", "int8_t", "longlong", "/probe/TypeProbe",
              "/probe/TypeProbe *", "TypeProbe *"):
     dt = _parse_data_type(text)
     out[text] = [str(dt.getName()), int(dt.getLength())]
@@ -1244,8 +1244,10 @@ def test_list_filters(run):
     # Pointers take the program's pointer size (8 on the x86-64 sample), not 4.
     assert types["/probe/TypeProbe *"][1] == 8, types
     assert types["int *[4]"][1] == 4 * types["/probe/TypeProbe *"][1], types
-    assert types["uint32_t"] == ["uint32_t", 4], types
+    # Ghidra 12.2 has uint32_t itself; 12.0/12.1 get a 4-byte unsigned integer.
+    assert types["uint32_t"][0] in ("uint32_t", "uint") and types["uint32_t"][1] == 4, types
     assert types["longlong"] == ["longlong", 8], types
+    assert types["int8_t"][1] == 1, types
     assert types["/probe/TypeProbe"] == ["TypeProbe", 4], types
     assert types["TypeProbe *"][0] == "TypeProbe *", types
     assert types["replaced"] == ["b: int"], types
