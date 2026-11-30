@@ -295,6 +295,17 @@ parses each value with the option's own parser (addresses need the language) and
 refuses unknown names, unsettable options (no arg) and bad values with the loader's
 option list. A reopen with loader options is refused (they only apply to an import).
 
+## Parsing into a category
+
+`CParser(dtm, True, ...)` stores into the root, so redefining a struct that lives in
+`/net` made a second `/conn_t` and left every use on the old one, silently. With
+`category`, the parser does not store; the declared types get the category and are
+resolved with REPLACE, which keeps the existing type's id (uses follow) and moves the
+types they reference along. Both modes warn about same-named types in other
+categories and about containers that now clip a grown member (Ghidra grows an embedded
+member of a non-packed structure only over undefined bytes, both via resolve and
+replaceDataType).
+
 ## Scripts
 
 `run_ghidra_script(path, args)` runs any GhidraScript (Java or Python) on the open
