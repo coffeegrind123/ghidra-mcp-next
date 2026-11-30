@@ -67,6 +67,8 @@ def register(mcp: FastMCP) -> None:
         language: str = "",
         compiler_spec: str = "",
         program: str = "",
+        loader: str = "",
+        loader_options: dict[str, str] | None = None,
     ) -> OpenDatabaseResult:
         """Open a binary for analysis. Called by the worker on supervisor's behalf."""
         from ghidra.program.util import GhidraProgramUtilities  # noqa: PLC0415
@@ -78,6 +80,8 @@ def register(mcp: FastMCP) -> None:
             language=language,
             compiler_spec=compiler_spec,
             program=program,
+            loader=loader,
+            loader_options=loader_options,
         )
 
         program = session.program

@@ -227,6 +227,30 @@ class GhidraBackend:
                     )
                 ),
             ] = "",
+            loader: Annotated[
+                str,
+                Field(
+                    description=(
+                        "Import with this loader instead of the detected one, by class or "
+                        "display name; BinaryLoader (Raw Binary) loads any file as "
+                        "flat bytes and needs language. A loader that cannot load the "
+                        'file is refused with the ones that can. Example: "BinaryLoader"'
+                    )
+                ),
+            ] = "",
+            loader_options: Annotated[
+                dict[str, str],
+                Field(
+                    description=(
+                        "Loader options for a new import, by display name or headless "
+                        "argument; an unknown name or bad value is refused with the "
+                        "loader's options. Raw Binary: Base Address, File Offset, Length, "
+                        "Block Name. Example: "
+                        '{"Base Address": "0x8000000", "File Offset": "0x200"}'
+                    ),
+                    examples=[{"Base Address": "0x8000000", "File Offset": "0x200"}],
+                ),
+            ] = {},  # noqa: B006
         ) -> dict:
             """Open a binary, or a program in an existing Ghidra project.
 
@@ -241,8 +265,10 @@ class GhidraBackend:
                     "language": language,
                     "compiler_spec": compiler_spec,
                     "program": program,
+                    "loader": loader,
+                    "loader_options": loader_options,
                 }.items()
-                if v is not None and v != ""
+                if v is not None and v != "" and v != {}
             }
 
             return await pool.open_database(

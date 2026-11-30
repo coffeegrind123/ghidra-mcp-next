@@ -117,6 +117,8 @@ class Session:
         language: str = "",
         compiler_spec: str = "",
         program: str = "",
+        loader: str = "",
+        loader_options: dict[str, str] | None = None,
     ) -> dict:
         """Open a binary, or a program inside an existing Ghidra project.
 
@@ -158,7 +160,13 @@ class Session:
                         error_type="InvalidArgument",
                     )
                 project, prog, consumer = self._open_binary(
-                    path, force_new, language, compiler_spec, warnings
+                    path,
+                    force_new,
+                    language,
+                    compiler_spec,
+                    warnings,
+                    loader=loader,
+                    loader_options=loader_options or {},
                 )
 
             if run_auto_analysis:
@@ -347,7 +355,14 @@ class Session:
 
     @staticmethod
     def _open_binary(
-        path: str, force_new: bool, language: str, compiler_spec: str, warnings: list[str]
+        path: str,
+        force_new: bool,
+        language: str,
+        compiler_spec: str,
+        warnings: list[str],
+        *,
+        loader: str = "",
+        loader_options: dict[str, str] | None = None,
     ):
         """Import *path* into ``<dir>/ghidra_projects/<name>`` (or reopen it).
 
@@ -380,8 +395,14 @@ class Session:
         try:
             program_path = "/" + binary_name
             reopened = project.getProjectData().getFile(program_path) is not None
+            if reopened and (loader or loader_options):
+                raise GhidraError(
+                    "This binary was imported already; loader and loader_options apply "
+                    "only to an import. Pass force_new=true to re-import with them.",
+                    error_type="InvalidArgument",
+                )
             if not reopened:
-                loader = (
+                builder = (
                     pyghidra.program_loader()
                     .project(project)
                     .source(File(path))
@@ -390,11 +411,20 @@ class Session:
                 )
                 if language:
                     _check_language(language, compiler_spec)
-                    loader = loader.language(language)
+                    builder = builder.language(language)
                     if compiler_spec:
-                        loader = loader.compiler(compiler_spec)
+                        builder = builder.compiler(compiler_spec)
+                if loader or loader_options:
+                    from re_mcp_ghidra import import_options  # noqa: PLC0415
+
+                    choice = import_options.resolve(
+                        path, loader, loader_options or {}, language, compiler_spec
+                    )
+                    builder = builder.loaders(choice.loader_class)
+                    for arg, value in choice.args:
+                        builder = builder.addLoaderArg(arg, value)
                 try:
-                    with loader.load() as results:
+                    with builder.load() as results:
                         results.save(pyghidra.task_monitor())
                 except GhidraError:
                     raise
