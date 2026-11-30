@@ -158,7 +158,8 @@ Ported:
 | list_defined_data by type regex, label regex, memory block | 37f92f3 |
 | make_byte_pattern: operand bits from `getOperandValueMask` for operands that refer to addresses, plus relocated bytes, become wildcards; grows until `Memory.findBytes` matches once | 3b58ebc |
 
-PORT, not yet done: program export (`OriginalFileExporter` / `BinaryExporter`).
+PORT done: program export, `export_program` (0443eaa), with the relocation warning on
+patches (0db0888).
 
 MAYBE: struct replace from C text in a non-root category; raw-loader import with base
 address; decompile cache keyed by modification number.
@@ -180,9 +181,9 @@ Verified and fixed (measured on 12.2):
 | A bare name shared by symbols at several addresses (75 of 888 names in `/bin/ls`, e.g. `caseD_14` in five switch namespaces; `A::Init` / `B::Init`) resolved to the first; now refused with the qualified candidates | ed74f9f |
 | `disassemble_function` had no paging; offset/limit/has_more and include_bytes | 4f0c00f |
 
-PORT, not yet done: load a PDB (`PdbUniversalAnalyzer.setPdbFileOption`; symbol-server
-download opt-in), apply a `.gdt` archive's function signatures by name
-(`ApplyFunctionDataTypesCmd`).
+PORT done: apply a `.gdt` archive's function signatures by name,
+`apply_function_signatures` (e707cfa); load a PDB, `load_pdb` (doAnalysis from a
+one-shot analyzer, not `setPdbFileOption`: see design.md "Loading a PDB").
 
 MAYBE: ChromaDB semantic search (general-text model, never re-indexed after edits; ours is
 exact and invalidated per revision: decide by top-5 hit rate against regex), bulk
