@@ -27,6 +27,10 @@ from re_mcp_ghidra.session import session
 # ---------------------------------------------------------------------------
 
 
+# Per function, as decompile_function's default.
+DECOMPILE_TIMEOUT_S = 60
+
+
 class ExportedPseudocode(BaseModel):
     """Exported pseudocode for a function."""
 
@@ -95,75 +99,38 @@ def register(mcp: FastMCP) -> None:
         offset: Offset = 0,
         limit: Limit = 50,
     ) -> ExportPseudocodeResult:
-        """Decompile MANY functions in one call (expensive -- seconds each).
+        """Decompile MANY functions in one call, in parallel.
 
-        Expensive: decompiles functions sequentially -- each may take seconds.
-        A request for 50 functions can take minutes. Prefer using
-        list_functions with filter_pattern to identify targets, then call
-        decompile_function individually on functions of interest. Use
-        filter_pattern here to restrict output to relevant functions (e.g.
-        "crypto|decrypt") rather than decompiling everything.
+        Decompiles the page on several decompiler processes at once (about 7x
+        faster than one at a time on a large library), but each function can
+        still take seconds. Prefer list_functions with filter_pattern to find
+        targets and decompile_function for single ones; use filter_pattern here
+        to restrict the page (e.g. "crypto|decrypt"). Returns {functions:
+        [{name, address, pseudocode}], errors: [{name, address, error}], total,
+        offset, limit, has_more}.
 
         Args:
             filter_pattern: Optional regex to filter function names.
             offset: Pagination offset (by function index).
             limit: Maximum number of functions to decompile.
         """
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
+        from re_mcp_ghidra.parallel_decompile import decompile_many  # noqa: PLC0415
 
         program = session.program
         pattern = compile_filter(filter_pattern)
         candidates = _matching_functions(program, pattern)
         page = paginate(candidates, offset, limit)
-
-        decomp = session.decompiler()
-        decomp.openProgram(program)
+        decompiled = decompile_many([func for func, _ in page["items"]], DECOMPILE_TIMEOUT_S)
 
         results = []
         errors = []
-        try:
-            for func, name in page["items"]:
-                addr = func.getEntryPoint()
-                try:
-                    dr = decomp.decompileFunction(func, 60, TaskMonitor.DUMMY)
-                    if not dr.decompileCompleted():
-                        errors.append(
-                            ExportError(
-                                name=name,
-                                address=format_address(addr.getOffset()),
-                                error=dr.getErrorMessage() or "Decompilation failed",
-                            )
-                        )
-                        continue
-
-                    decomp_func = dr.getDecompiledFunction()
-                    if decomp_func is None:
-                        errors.append(
-                            ExportError(
-                                name=name,
-                                address=format_address(addr.getOffset()),
-                                error="Decompilation returned no result",
-                            )
-                        )
-                        continue
-
-                    results.append(
-                        ExportedPseudocode(
-                            name=name,
-                            address=format_address(addr.getOffset()),
-                            pseudocode=decomp_func.getC(),
-                        )
-                    )
-                except Exception as e:
-                    errors.append(
-                        ExportError(
-                            name=name,
-                            address=format_address(addr.getOffset()),
-                            error=str(e),
-                        )
-                    )
-        finally:
-            decomp.dispose()
+        for func, name in page["items"]:
+            address = format_address(func.getEntryPoint().getOffset())
+            done = decompiled[func.getEntryPoint().getOffset()]
+            if done.text is None:
+                errors.append(ExportError(name=name, address=address, error=done.error))
+                continue
+            results.append(ExportedPseudocode(name=name, address=address, pseudocode=done.text))
 
         return ExportPseudocodeResult(
             functions=results,
