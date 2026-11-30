@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: © 2026 ghidra-mcp-next contributors
+#
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Builds binary test fixtures that need a compiler, so they are never built on a
+# developer machine. Run by hand; commit the artifact into tests/live/fixtures/.
+name: Fixtures
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pdb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build PE + PDB (no C runtime)
+        working-directory: tests/live/fixtures/pdb
+        run: |
+          set -eux
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          LINK=$(ls /usr/bin/lld-link* 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$LINK" ]; then sudo apt-get update && sudo apt-get install -y lld; LINK=$(ls /usr/bin/lld-link* | sort -V | tail -1); fi
+          build() {  # <name> [extra cflags]
+            "$CC" --target=x86_64-pc-windows-msvc -O1 -gcodeview -g -c pdbfix.c -o "$1.obj" \
+              -fno-stack-protector -mno-stack-arg-probe -ffreestanding "${@:2}"
+            "$LINK" /entry:pdb_entry /subsystem:console /nodefaultlib /debug /Brepro \
+              /pdb:"$1.pdb" /out:"$1.exe" "$1.obj"
+          }
+          build pdbfix
+          build other -DPDB_OTHER_BUILD
+          sha256sum *.exe *.pdb
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdb-fixture
+          path: |
+            tests/live/fixtures/pdb/pdbfix.exe
+            tests/live/fixtures/pdb/pdbfix.pdb
+            tests/live/fixtures/pdb/other.pdb
