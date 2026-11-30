@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Annotated
 
 from fastmcp import FastMCP
@@ -613,8 +614,28 @@ def _parse_data_type(type_str: str):
         parsed = _ghidra_parse(dtm, text)
         if parsed is not None:
             return parsed
+        fixed = _stdint(dtm, clean)
+        if fixed is not None:
+            return fixed
 
     raise GhidraError(f"Unknown data type: {type_str!r}", error_type="InvalidArgument")
+
+
+# int8_t .. uint64_t. Ghidra 12.2's parser knows them; 12.0 and 12.1 only when a
+# header or archive defines them, so they fall back to fixed-size integers.
+STDINT_RE = re.compile(r"^(u?)int(8|16|32|64)_t$")
+
+
+def _stdint(dtm, name: str):
+    from ghidra.program.model.data import AbstractIntegerDataType  # noqa: PLC0415
+
+    match = STDINT_RE.match(name)
+    if match is None:
+        return None
+    size = int(match.group(2)) // 8
+    if match.group(1):
+        return AbstractIntegerDataType.getUnsignedDataType(size, dtm)
+    return AbstractIntegerDataType.getSignedDataType(size, dtm)
 
 
 def _ghidra_parse(dtm, text: str):
