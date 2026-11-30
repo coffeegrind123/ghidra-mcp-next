@@ -529,6 +529,26 @@ async def _extras_cases(rec: Recorder, first: dict, second: dict) -> dict[str, A
             },
         ],
     )
+    # Committed, then read back in a later call: ghidra-rpc reports getValue
+    # returning null once the transaction has ended.
+    out["context_commit"] = await rec(
+        "batch",
+        database=rec.database,
+        ops=[
+            {
+                "tool": "clear_code_units",
+                "params": {"address": second["start"], "size": insn["size"]},
+            },
+            {
+                "tool": "set_context_register",
+                "params": {"start": second["start"], "register": reg, "value": 1},
+            },
+        ],
+    )
+    out["context_after_commit"] = await rec.tool(
+        "get_context_registers", address=second["start"], register=reg
+    )
+    await rec.tool("undo")
     out["context_bad"] = await rec.tool(
         "set_context_register", start=second["start"], register="NoSuchReg", value=1
     )
@@ -1020,6 +1040,8 @@ def test_decompile_lines_and_listing_extras(run):
     assert x["context"]["registers"]
     assert x["context_conflict"]["error_type"] in ("ContextConflict", None)
     assert x["context_batch"]["results"][1]["verified"] is True
+    assert x["context_commit"]["results"][1]["verified"] is True
+    assert x["context_after_commit"]["registers"][0]["value"] == 1
     assert x["context_bad"]["error_type"] == "InvalidArgument"
     assert x["relocs"]["total"] > 0
     assert x["const"]["total"] > 0 and x["const"]["items"][0]["value"] == 1
