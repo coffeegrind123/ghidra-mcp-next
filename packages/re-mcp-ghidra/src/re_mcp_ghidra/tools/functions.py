@@ -28,6 +28,11 @@ from re_mcp_ghidra.helpers import (
 from re_mcp_ghidra.models import FunctionSummary, RenameResult
 from re_mcp_ghidra.session import session
 
+# A page of disassemble_function: big enough for most functions, small enough
+# that a huge one does not flood the client.
+DEFAULT_DISASSEMBLY_LIMIT = 1000
+MAX_DISASSEMBLY_LIMIT = 5000
+
 
 class FunctionDetail(BaseModel):
     name: str
@@ -67,7 +72,7 @@ class DecompilationResult(BaseModel):
 
 class Instruction(BaseModel):
     address: str
-    bytes: str
+    bytes: str = Field(default="", description="Hex bytes; empty with include_bytes false.")
     mnemonic: str
     operands: str
 
@@ -76,8 +81,10 @@ class DisassemblyResult(BaseModel):
     function_name: str
     start: str
     end: str
-    instruction_count: int
-    instructions: list[Instruction]
+    instruction_count: int = Field(description="Instructions in the whole function.")
+    instructions: list[Instruction] = Field(description="This page of them.")
+    offset: int = Field(default=0, description="Index of the first instruction returned.")
+    has_more: bool = Field(default=False, description="More instructions after this page.")
 
 
 class DeleteFunctionResult(BaseModel):
@@ -272,11 +279,28 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=ANNO_READ_ONLY, tags={"functions"})
     @session.require_open
-    def disassemble_function(address: Address) -> DisassemblyResult:
-        """List every instruction in the body of the function containing an address.
+    def disassemble_function(
+        address: Address,
+        offset: Annotated[
+            int, Field(ge=0, description="Skip this many instructions. Example: 0")
+        ] = 0,
+        limit: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=MAX_DISASSEMBLY_LIMIT,
+                description="Most instructions to return; page with offset. Example: 200",
+            ),
+        ] = DEFAULT_DISASSEMBLY_LIMIT,
+        include_bytes: Annotated[
+            bool, Field(description="Include each instruction's hex bytes. Example: false")
+        ] = True,
+    ) -> DisassemblyResult:
+        """List the instructions in the body of the function containing an address.
 
         Use decompile_function for C pseudocode, disassemble_at to turn undefined bytes
-        into code. Returns function_name, start, end, instruction_count and
+        into code. Large functions are paged (offset, limit, has_more). Returns
+        function_name, start, end, instruction_count (whole function) and
         instructions, each with address, bytes (hex), mnemonic and operands.
         """
         func = resolve_function(address)
@@ -285,14 +309,17 @@ def register(mcp: FastMCP) -> None:
         body = func.getBody()
 
         instructions = []
+        total = 0
         insn_iter = listing.getInstructions(body, True)
         while insn_iter.hasNext():
             insn = insn_iter.next()
+            total += 1
+            if total <= offset or len(instructions) >= limit:
+                continue
             addr = insn.getAddress()
             raw_bytes = []
-            for i in range(insn.getLength()):
-                b = insn.getByte(i)
-                raw_bytes.append(f"{b & 0xFF:02X}")
+            if include_bytes:
+                raw_bytes = [f"{b & 0xFF:02X}" for b in insn.getBytes()]
 
             operands = []
             for i in range(insn.getNumOperands()):
@@ -316,8 +343,10 @@ def register(mcp: FastMCP) -> None:
             function_name=func.getName(),
             start=format_address(entry),
             end=format_address(end_addr),
-            instruction_count=len(instructions),
+            instruction_count=total,
             instructions=instructions,
+            offset=offset,
+            has_more=offset + len(instructions) < total,
         )
 
     @mcp.tool(annotations=ANNO_MUTATE, tags={"functions"})
