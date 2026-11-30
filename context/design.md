@@ -229,6 +229,23 @@ every worker). Under 8 functions the shared interface is used.
   overrun by at most one chunk (kept in the cache for the next call). Failures are
   cached too (as `None`) until the program changes.
 
+## Deleting used types
+
+`DataTypeManager.remove` rewrites every use to `undefined` without a word (measured
+12.2: a struct-typed data item became `undefined`; a function returning `ProbeS *`
+returned `undefined`, not even a pointer). `type_uses.find_uses` scans the database
+(no decompiling) for anything that reaches the type through pointers, arrays and
+typedefs: defined data, return types, parameters, stored locals, composite members,
+function definitions, typedefs. delete_structure / delete_enum / delete_data_type refuse
+with `TypeInUse` (first 20 uses plus the total) unless `force`, and report
+`replaced_uses`.
+
+## Address strings
+
+`0x...` hex; zero-padded digits hex (Ghidra's own `str(Address)` form, read as decimal
+before 2ac9312, which silently hit another address); other digits decimal; a word that
+is valid hex and a symbol name (`dead`) resolves to the symbol first.
+
 ## Scripts
 
 `run_ghidra_script(path, args)` runs any GhidraScript (Java or Python) on the open

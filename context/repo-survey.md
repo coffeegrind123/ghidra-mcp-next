@@ -68,8 +68,24 @@ Ported:
 | set_bookmark type; list_bookmarks type/category/regex/range filters and categories | 9d659f8 |
 | find_import_references (direct, thunk, IAT/GOT pointer); list_imports original_name and ordinal | 1917602 |
 
-Left: MAYBE and SKIP lists in the spec (list_strings include_referencing_functions,
-get_comments over a range, inter-procedural dataflow, VT correlators).
+MAYBE items measured (12.2, 2026-11-30):
+
+- Names spelled like hex (§11.3): `get_function("dead")` resolved to 0xDEAD although a
+  function `dead` existed, and docs/architecture.md claimed symbols came first. Such words
+  now resolve to the symbol when there is one; `0x` forces the number. Ported.
+- Delete a used type (§5): silent (data typed with the struct became `undefined`; a
+  `ProbeS *` return type became `undefined`). delete_structure / delete_enum /
+  delete_data_type refuse with TypeInUse and the uses unless `force`. Ported.
+- Decompiled context on xrefs (§9): libcrypto, 54-62 refs from 44-55 functions, 1.9-7.5 s
+  with `context_lines=2` (parallel decompiles) vs 0.02 s plain. Ported as opt-in
+  `get_xrefs_to(context_lines=)`.
+- `list_strings(include_referencing_functions)` (§8): SKIP. find_code_by_string takes the
+  same regex and returns every matching string with its referencing functions in one call.
+- VT correlators (§4): done (89e4fdc). thunk_target (§8): done (6ca5f77). change-processor
+  (§10): SKIP, open_database takes language.
+
+Left: inter-procedural dataflow, `get_comments` over a range, per-line asm, post-write
+decompilation diff, container import, `list_common_constants` (demand only).
 
 ## cellebrite-labs/ghidra-rpc
 
