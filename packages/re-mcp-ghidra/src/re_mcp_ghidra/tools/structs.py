@@ -88,6 +88,7 @@ class DeleteStructureResult(BaseModel):
     name: str
     old_size: int
     old_member_count: int
+    replaced_uses: int = Field(default=0, description="Uses turned into undefined (force).")
 
 
 def _resolve_struct(name: str):
@@ -472,13 +473,27 @@ def register(mcp: FastMCP) -> None:
                 description="Exact name of the structure or union to delete. Example: 'config_t'"
             ),
         ],
+        force: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Delete even when the type is used: every use (data, return types, "
+                    "parameters, locals, members, typedefs) becomes undefined. Without it a "
+                    "used type is refused with TypeInUse listing the uses. Example: false"
+                )
+            ),
+        ] = False,
     ) -> DeleteStructureResult:
         """Delete one structure or union type by name from the data type manager.
 
         Only matches structs/unions; use delete_data_type for enums, typedefs and other
-        types. Returns name, old_size and old_member_count.
+        types. A type still in use is refused (TypeInUse) unless force. Returns
+        name, old_size, old_member_count and replaced_uses.
         """
+        from re_mcp_ghidra.type_uses import refuse_if_used  # noqa: PLC0415
+
         dt = _resolve_struct(name)
+        replaced = refuse_if_used(dt, force)
         program = session.program
         dtm = program.getDataTypeManager()
 
@@ -497,6 +512,7 @@ def register(mcp: FastMCP) -> None:
             name=name,
             old_size=old_size,
             old_member_count=old_member_count,
+            replaced_uses=replaced,
         )
 
 
