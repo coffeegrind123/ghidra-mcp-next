@@ -466,6 +466,30 @@ return {
 """
 
 
+# A bare name shared by symbols at different addresses (in different
+# namespaces) is ambiguous: refused with the qualified candidates, which resolve.
+AMBIGUOUS_NAME = """
+import json
+from ghidra.program.model.symbol import SourceType
+st = program.getSymbolTable()
+fm = program.getFunctionManager()
+first = fm.getFunctionContaining(toAddr(START))
+second = fm.getFunctions(first.getEntryPoint().add(1), True).next()
+for func, ns in ((first, "AmbA"), (second, "AmbB")):
+    func.setParentNamespace(st.createNameSpace(None, ns, SourceType.USER_DEFINED))
+    func.setName("AmbInit", SourceType.USER_DEFINED)
+try:
+    bare = tools.get_function(address="AmbInit")
+except Exception as exc:
+    bare = json.loads(str(exc))
+return {
+    "bare": bare,
+    "qualified": tools.get_function(address="AmbB::AmbInit")["start"],
+    "second": hex(second.getEntryPoint().getOffset()),
+}
+"""
+
+
 # Names spelled like hex ("dead", "cafe12") must resolve to the symbol, not
 # to the number; "0x" still forces the number.
 HEX_LOOKING_NAME = """
@@ -534,6 +558,12 @@ async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
         database=rec.database,
         read_only=True,
         code=DELETE_USED_TYPE.replace("START", repr(second["start"])),
+    )
+    out["ambiguous_name"] = await rec(
+        "execute",
+        database=rec.database,
+        read_only=True,
+        code=AMBIGUOUS_NAME.replace("START", repr(second["start"])),
     )
     out["hex_name"] = await rec(
         "execute",
@@ -1063,6 +1093,13 @@ def test_list_filters(run):
     assert deleted["enum_refused"]["uses"] == ["typedef ProbeAlias"]
     assert deleted["alias"]["status"] == "deleted"
     assert deleted["enum_after_alias"]["status"] == "deleted"
+    amb = x["ambiguous_name"]["result"]
+    assert amb["bare"]["error_type"] == "InvalidArguments", amb
+    assert sorted(c["name"] for c in amb["bare"]["candidates"]) == [
+        "AmbA::AmbInit",
+        "AmbB::AmbInit",
+    ]
+    assert int(amb["qualified"], 16) == int(amb["second"], 16)
     hex_name = x["hex_name"]["result"]
     assert int(hex_name["by_name"], 16) == int(hex_name["entry"], 16)
     assert hex_name["forced"] != hex_name["by_name"]

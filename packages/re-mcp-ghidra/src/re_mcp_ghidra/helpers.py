@@ -192,16 +192,44 @@ def _hex_looking_word(text: str) -> bool:
     )
 
 
+# Candidates named in an ambiguous-name refusal.
+MAX_CANDIDATES = 10
+
+
+def _refuse_ambiguous(name: str, symbols: list) -> None:
+    """Refuse a bare name its symbols give at more than one address.
+
+    Switch labels (caseD_14) and same-named methods of different classes share
+    a bare name; picking the first one silently sends a write to the wrong place.
+    """
+    by_address = {}
+    for sym in symbols:
+        by_address.setdefault(str(sym.getAddress()), sym)
+    if len(by_address) < 2:
+        return
+    candidates = [
+        {"name": str(sym.getName(True)), "address": format_location(sym.getAddress())}
+        for sym in list(by_address.values())[:MAX_CANDIDATES]
+    ]
+    raise GhidraError(
+        f"{name!r} names {len(by_address)} different addresses; use a qualified name "
+        "(Namespace::name) or an address.",
+        error_type="InvalidArguments",
+        candidates=candidates,
+        total=len(by_address),
+    )
+
+
 def _lookup_symbol(name: str):
     from re_mcp_ghidra.session import session  # noqa: PLC0415
 
     table = session.program.getSymbolTable()
-    symbols = table.getGlobalSymbols(name)
+    symbols = list(table.getGlobalSymbols(name))
+    if not symbols:
+        symbols = list(table.getSymbols(name))
     if symbols:
+        _refuse_ambiguous(name, symbols)
         return symbols[0]
-    it = table.getSymbols(name)
-    if it.hasNext():
-        return it.next()
     if "::" in name:
         # Namespace-qualified ("Dog::vtable", "std::string::size").
         from ghidra.app.util import NamespaceUtils  # noqa: PLC0415
