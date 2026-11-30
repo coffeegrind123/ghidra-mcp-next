@@ -466,6 +466,20 @@ return {
 """
 
 
+# A byte pattern for the first function whose pattern needs wildcards (a call
+# or data reference in it): unique, and search_bytes finds it only there.
+BYTE_PATTERN = """
+for func in program.getFunctionManager().getFunctions(True):
+    if func.isThunk() or func.isExternal():
+        continue
+    got = tools.make_byte_pattern(address=hex(func.getEntryPoint().getOffset()))
+    if got["unique"] and got["wildcards"]:
+        break
+found = tools.search_bytes(pattern=got["pattern"], limit=5)
+return {"pattern": got, "found": [i["address"] for i in found]}
+"""
+
+
 # Several instructions in one patch, disassembled in place (x86-64 sample).
 PATCH_ASSEMBLY = """
 start = toAddr(START)
@@ -640,6 +654,9 @@ async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
         database=rec.database,
         read_only=True,
         code=DELETE_USED_TYPE.replace("START", repr(second["start"])),
+    )
+    out["byte_pattern"] = await rec(
+        "execute", database=rec.database, read_only=True, timeout_s=300, code=BYTE_PATTERN
     )
     # Ghidra builds a processor's assembler on first use (34 s for x86-64).
     out["patch_assembly"] = await rec(
@@ -1193,6 +1210,9 @@ def test_list_filters(run):
     assert deleted["enum_refused"]["uses"] == ["typedef ProbeAlias"]
     assert deleted["alias"]["status"] == "deleted"
     assert deleted["enum_after_alias"]["status"] == "deleted"
+    pat = x["byte_pattern"]["result"]
+    assert pat["pattern"]["unique"] and "??" in pat["pattern"]["pattern"], pat
+    assert [int(a, 16) for a in pat["found"]] == [int(pat["pattern"]["address"], 16)], pat
     patch = x["patch_assembly"]["result"]
     assert patch["dry"] == "90c3", patch
     assert patch["patched"]["new_bytes"] == "90c3" and len(patch["patched"]["listing"]) == 2
