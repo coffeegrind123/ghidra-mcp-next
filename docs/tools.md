@@ -35,8 +35,8 @@ signature and documentation.
 
 | Tool | Listed | What it does |
 |---|---|---|
-| `assemble_instruction` |  | Assemble one instruction for an address without writing it (dry run). |
-| `patch_instruction` |  | Assemble one instruction and overwrite the bytes at an address with it. |
+| `assemble_instruction` |  | Assemble instructions for an address without writing them (dry run). |
+| `patch_instruction` |  | Assemble instructions and overwrite the bytes at an address with them. |
 
 ## colors
 
@@ -69,6 +69,7 @@ signature and documentation.
 
 | Tool | Listed | What it does |
 |---|---|---|
+| `list_defined_data` |  | List defined data items: globals, tables, pointers, structures in memory. |
 | `list_memory_blocks` |  | List all memory memory_blocks/blocks. |
 | `read_bytes` |  | Read raw bytes from program memory starting at an address. |
 
@@ -84,12 +85,13 @@ signature and documentation.
 |---|---|---|
 | `analyze_dataflow` |  | Follow a value through the decompiler's dataflow from one instruction. |
 | `decompile_function` | yes | Decompile the function containing an address to C pseudocode. |
-| `decompile_functions` |  | Decompile MANY functions in one call (expensive -- seconds each). |
+| `decompile_functions` |  | Decompile MANY functions in one call, in parallel. |
 | `edit_decompiler_variables` |  | Rename and retype several decompiler variables of one function at once. |
 | `find_variable_accesses` |  | List every place a function reads or writes one decompiler variable. |
 | `get_decompiler_tokens` |  | Return the decompiler token tree for a function as a structured dict. |
 | `get_function_pcode` |  | Get a function's P-code, Ghidra's intermediate representation. |
 | `get_function_vars` |  | Decompile the function containing an address and list its typed locals and params. |
+| `infer_structure` |  | Build a structure from the offsets a pointer variable is accessed at. |
 | `list_decompiler_variables` |  | List decompiler locals and parameters for a function. |
 | `rename_decompiler_variable` |  | Rename a local variable or parameter in a function's decompiled output. |
 | `retype_decompiler_variable` |  | Change the data type of a local variable or parameter in decompiled output. |
@@ -124,7 +126,7 @@ signature and documentation.
 | `clear_flow_and_repair` |  | Clear the code reached from an address, then let Ghidra re-disassemble it. |
 | `delete_function` |  | Remove the function definition containing an address; instructions stay. |
 | `diff_functions` |  | Diff two functions, by instruction or by decompiled C. |
-| `disassemble_function` | yes | List every instruction in the body of the function containing an address. |
+| `disassemble_function` | yes | List the instructions in the body of the function containing an address. |
 | `get_code_unit` |  | Classify what occupies an address: instruction, defined data or undefined bytes. |
 | `get_function` | yes | Describe the function containing an address: bounds, signature and flags. |
 | `get_function_prototype` |  | Get the full type signature (prototype) of a function. |
@@ -267,6 +269,7 @@ signature and documentation.
 | `find_code_by_string` | yes | Find every reference to defined strings whose value matches a regex. |
 | `find_constant_uses` |  | Find instructions whose operands contain a constant (or one in a range). |
 | `list_strings` | yes | List defined string data items, optionally filtered by a case-insensitive regex. |
+| `make_byte_pattern` |  | Make the shortest unique byte pattern that finds the code at an address. |
 | `search_bytes` |  | Find a byte pattern in program memory, with optional wildcards. |
 | `search_decompiled` |  | Search the decompiled C of every function (or a filtered set) for a regex. |
 | `search_text` |  | Search the disassembly text of every instruction for a regex. |
