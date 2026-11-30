@@ -1254,4 +1254,4 @@ def test_direct_write_is_its_own_undo_step(run):
 def test_save_reopen_from_project(run):
     assert run["save"]["is_error"] is False
     assert run["project_files"]["files"] == ["/sample"]
-    assert run["persisted"]["name"] == f"handler_{run['second']['start']}"
+    assert run["persisted"].get("name") == f"handler_{run['second']['start']}", run["persisted"]

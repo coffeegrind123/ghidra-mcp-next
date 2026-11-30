@@ -11,6 +11,7 @@ for tools that require an open database.
 from __future__ import annotations
 
 import functools
+import hashlib
 import inspect
 import logging
 import os
@@ -49,6 +50,33 @@ class _SharedDecompiler:
 
     def __getattr__(self, name: str):
         return getattr(self._iface, name)
+
+
+def _file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _warn_if_changed(path: str, prog, warnings: list[str]) -> None:
+    """Warn when the file on disk is not the one the project's program was imported from.
+
+    Re-opening reuses the existing project, so a rebuilt or replaced binary would
+    otherwise be answered from the old analysis without a word.
+    """
+    stored = str(prog.getExecutableSHA256() or "").lower()
+    if not stored:
+        return
+    current = _file_sha256(path)
+    if current != stored:
+        warnings.append(
+            f"{path} has changed since it was imported (SHA-256 now {current[:16]}..., "
+            f"imported {stored[:16]}...): this is the old file's analysis. "
+            "open_database with force_new=true imports the current file and discards "
+            "the project's analysis and annotations."
+        )
 
 
 class Session:
@@ -351,7 +379,8 @@ class Session:
         project = pyghidra.open_project(location, binary_name, create=True)
         try:
             program_path = "/" + binary_name
-            if project.getProjectData().getFile(program_path) is None:
+            reopened = project.getProjectData().getFile(program_path) is not None
+            if not reopened:
                 loader = (
                     pyghidra.program_loader()
                     .project(project)
@@ -375,6 +404,8 @@ class Session:
                         error_type="ImportFailed",
                     ) from exc
             prog, consumer = pyghidra.consume_program(project, program_path)
+            if reopened:
+                _warn_if_changed(path, prog, warnings)
         except Exception:
             project.close()
             raise
