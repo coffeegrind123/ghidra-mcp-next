@@ -21,6 +21,8 @@ from re_mcp_ghidra.session import session
 
 # Searched by bare script name, after Ghidra's own script directories.
 USER_SCRIPT_DIRS_ENV = "GHIDRA_MCP_SCRIPT_DIRS"
+# Also limits run_ghidra_script to the script directories.
+EXECUTE_DISABLED_ENV = "GHIDRA_MCP_DISABLE_EXECUTE"
 DEFAULT_USER_SCRIPT_DIR = os.path.expanduser("~/ghidra_scripts")
 SCRIPT_EXTENSIONS = (".java", ".py")
 PY_TRACEBACK = "Traceback (most recent call last)"
@@ -69,16 +71,40 @@ def _script_dirs() -> list[str]:
     return [d for d in dict.fromkeys(dirs) if os.path.isdir(d)]
 
 
+def _execute_disabled() -> bool:
+    return os.environ.get(EXECUTE_DISABLED_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _contained(path: str, dirs: list[str]) -> str:
+    """*path* when its real path is inside one of *dirs*; else refuse.
+
+    With execute disabled, a script anywhere else (an absolute path, ../ out of
+    a script directory, or a symlink out of one) is arbitrary code all the same.
+    """
+    real = os.path.realpath(path)
+    for directory in dirs:
+        root = os.path.realpath(directory)
+        if os.path.commonpath([real, root]) == root:
+            return path
+    raise GhidraError(
+        f"{path} is outside the script directories; with execute disabled "
+        f"({EXECUTE_DISABLED_ENV}) only scripts in them run (list_ghidra_scripts).",
+        error_type="Disabled",
+    )
+
+
 def _resolve(script: str) -> str:
     path = os.path.expanduser(script)
+    dirs = _script_dirs()
+    restrict = _execute_disabled()
     if os.path.isabs(path):
         if not os.path.isfile(path):
             raise GhidraError(f"Script not found: {path}", error_type="NotFound")
-        return path
-    for directory in _script_dirs():
+        return _contained(path, dirs) if restrict else path
+    for directory in dirs:
         candidate = os.path.join(directory, script)
         if os.path.isfile(candidate):
-            return candidate
+            return _contained(candidate, dirs) if restrict else candidate
     raise GhidraError(
         f"No script named {script!r} in the script directories. list_ghidra_scripts shows "
         "them; or pass an absolute path.",

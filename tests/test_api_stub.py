@@ -78,7 +78,10 @@ def test_instructions_name_disabled_meta_tools():
     on = GhidraBackend.build_instructions(ToolTransform(pinned=PINNED_TOOLS))
     off = GhidraBackend.build_instructions(ToolTransform(pinned=PINNED_TOOLS, enable_execute=False))
     assert on == INSTRUCTIONS
-    assert off.endswith("Disabled on this server: execute.\n")
+    assert off.endswith(
+        "Disabled on this server: execute.\n"
+        "run_ghidra_script runs only scripts in the script directories.\n"
+    )
 
 
 def _has_any_of(schema: object) -> bool:

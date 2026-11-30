@@ -129,7 +129,10 @@ class GhidraBackend:
         ]
         if not disabled:
             return INSTRUCTIONS
-        return INSTRUCTIONS + f"\nDisabled on this server: {', '.join(disabled)}.\n"
+        note = f"\nDisabled on this server: {', '.join(disabled)}.\n"
+        if not transform.has_execute:
+            note += "run_ghidra_script runs only scripts in the script directories.\n"
+        return INSTRUCTIONS + note
 
     @staticmethod
     def api_stub_header() -> str:
