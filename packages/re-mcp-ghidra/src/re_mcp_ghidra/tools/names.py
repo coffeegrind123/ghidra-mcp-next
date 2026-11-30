@@ -86,13 +86,19 @@ def register(mcp: FastMCP) -> None:
 
         Use to find what has been named, by whom (source) or of what kind
         (symbol_type); list_functions lists functions with their bounds.
-        Paginated, with an optional regex on the name. Returns {items:
+        Paginated, with an optional regex on the name; a space in it also
+        matches "_", since names cannot contain spaces. Returns {items:
         [{address, name, type, namespace, source}], total, offset, limit,
         has_more}.
         """
         program = session.program
         sym_table = program.getSymbolTable()
         filt = compile_filter(filter_pattern)
+        # Ghidra refuses spaces in symbol names, and labels made from string
+        # content (DEX strings::, string_data::) have spaces turned into "_"
+        # (SymbolUtilities.replaceInvalidChars). A pattern with a space could
+        # never match anything, so let it match the underscored spelling.
+        space_query = filt is not None and " " in filter_pattern
         wanted_type = symbol_type.strip().lower().replace(" ", "_")
 
         def _gen():
@@ -111,7 +117,9 @@ def register(mcp: FastMCP) -> None:
                 if wanted_type and kind.lower().replace(" ", "_") != wanted_type:
                     continue
                 name = sym.getName()
-                if filt and not filt.search(name):
+                if filt and not (
+                    filt.search(name) or (space_query and filt.search(name.replace("_", " ")))
+                ):
                     continue
                 ns = sym.getParentNamespace()
                 yield NameItem(

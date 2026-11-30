@@ -437,6 +437,21 @@ for f in program.getFunctionManager().getFunctions(True):
 """
 
 
+# A label made from string content the way a loader makes one (DEX strings::):
+# Ghidra refuses spaces in names, so "List Case Label" is stored underscored.
+SPACED_LABEL = """
+from ghidra.program.model.symbol import SourceType, SymbolUtilities
+name = SymbolUtilities.replaceInvalidChars("List Case Label", True)
+program.getSymbolTable().createLabel(toAddr(START), name, SourceType.ANALYSIS)
+return {
+    "name": name,
+    "spaced": tools.list_names(filter_pattern="List Case Label")["items"],
+    "underscored": tools.list_names(filter_pattern="List_Case_Label")["items"],
+    "no_match": tools.list_names(filter_pattern="List Case Labelz")["items"],
+}
+"""
+
+
 async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
     out: dict[str, Any] = {}
     out["names_default"] = await rec.tool("list_names", source="default", limit=50)
@@ -444,6 +459,12 @@ async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
     out["names_local"] = await rec.tool("list_names", include_external=False, limit=500)
     out["names_ext"] = await rec.tool("list_names", filter_pattern="^__libc_start_main$")
     out["names_funcs"] = await rec.tool("list_names", symbol_type="function", limit=50)
+    out["names_spaced"] = await rec(
+        "execute",
+        database=rec.database,
+        read_only=True,
+        code=SPACED_LABEL.replace("START", repr(second["start"])),
+    )
     out["funcs_named"] = await rec.tool("list_functions", exclude_default_names=True, limit=500)
     await rec.tool("tag_function", address=second["start"], add=["listcase"])
     out["funcs_tagged"] = await rec.tool("list_functions", tag="listcase")
@@ -912,6 +933,11 @@ def test_list_filters(run):
     # The import, plus any local symbol of the same name (an ELF GOT label).
     assert "EXTERNAL" in [i["address"][:8] for i in x["names_ext"]["items"]]
     assert {i["type"] for i in x["names_funcs"]["items"]} == {"Function"}
+    spaced = x["names_spaced"]["result"]
+    assert spaced["name"] == "List_Case_Label"
+    assert [i["name"] for i in spaced["spaced"]] == ["List_Case_Label"]
+    assert spaced["underscored"] == spaced["spaced"]
+    assert spaced["no_match"] == []
     assert not any(i["name"].startswith("FUN_") for i in x["funcs_named"]["items"])
     second = run["second"]["start"]
     assert [i["start"] for i in x["funcs_tagged"]["items"]] == [second]
