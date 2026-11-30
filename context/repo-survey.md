@@ -134,3 +134,75 @@ it is now hex.
 
 Left: cross-database xrefs, list_vtable, read_pointers, decompiled-mode diff (demand
 only).
+
+## symgraph/GhidrAssistMCP
+
+Read at 9c8d8256e3f99e0aae8067a4f09eec40838d0a4d (MIT; Java GUI plugin, ~94 tool names
+over 50 classes). **In progress.**
+
+Verified and fixed (measured on 12.2):
+
+| What | Commit |
+|---|---|
+| Type strings: `char[16]`, `int *[4]`, `uint32_t`, `longlong` and category paths were refused by every type-taking tool; now our names first, then the path, then Ghidra's `DataTypeParser` | fad4a8c |
+| Pointers from type strings were 4 bytes on 64-bit programs (a `char *` member put the next at offset 4); now the program's pointer size (found while testing the above) | fad4a8c |
+| `add_struct_member` at an offset reports the member it replaced (a partial overlap is refused by Ghidra already; the survey's "silently deletes" claim was only half right) | fad4a8c |
+| `GHIDRA_MCP_DISABLE_EXECUTE` did not stop `run_ghidra_script` running any script by absolute path, `../` or a symlink; now confined to the script directories | 82f00a3 |
+
+Ported:
+
+| What | Commit |
+|---|---|
+| infer_structure: Ghidra's Auto Create Structure (`FillOutStructureHelper.processStructure`, as `FillOutStructureCmd` does it); a structure pointer is extended, not duplicated (measured: second run adds no type) | 79d8a5d |
+| patch_instruction / assemble_instruction take several lines; a patch is disassembled in place (`GenericAssembler.assemble`). The first use per processor builds the assembler: 34 s on x86-64 | ba6fc4f |
+| list_defined_data by type regex, label regex, memory block | 37f92f3 |
+| make_byte_pattern: operand bits from `getOperandValueMask` for operands that refer to addresses, plus relocated bytes, become wildcards; grows until `Memory.findBytes` matches once | 3b58ebc |
+
+PORT, not yet done: program export (`OriginalFileExporter` / `BinaryExporter`).
+
+MAYBE: struct replace from C text in a non-root category; raw-loader import with base
+address; decompile cache keyed by modification number.
+
+SKIP: struct merge (batch covers it), field xrefs (ours uses the decompiler finder),
+rename_symbols_batch (partial success; our batch is atomic), Origin header (the daemon
+requires a bearer token), unknown-key rejection (FastMCP 3 already refuses), tool
+profiles (DISABLE_* flags), ClassTool heuristics, GUI-only tools, prompts.
+
+## clearbluejar/pyghidra-mcp
+
+Read at 1f0cb51ec00fd21995d91a3a30b6e8b1a793f247 (Apache-2.0). **In progress.**
+
+Verified and fixed (measured on 12.2):
+
+| What | Commit |
+|---|---|
+| Re-opening a rebuilt or replaced binary answered from the old analysis without a word (`/bin/true` project reopened after the file became `/bin/ls`: 229 functions). Now a warning compares `getExecutableSHA256()` with the file | 0843a8a |
+| A bare name shared by symbols at several addresses (75 of 888 names in `/bin/ls`, e.g. `caseD_14` in five switch namespaces; `A::Init` / `B::Init`) resolved to the first; now refused with the qualified candidates | ed74f9f |
+| `disassemble_function` had no paging; offset/limit/has_more and include_bytes | 4f0c00f |
+
+PORT, not yet done: load a PDB (`PdbUniversalAnalyzer.setPdbFileOption`; symbol-server
+download opt-in), apply a `.gdt` archive's function signatures by name
+(`ApplyFunctionDataTypesCmd`).
+
+MAYBE: ChromaDB semantic search (general-text model, never re-indexed after edits; ours is
+exact and invalidated per revision: decide by top-5 hit rate against regex), bulk
+directory import (only with library linking), close-time save deadline and its DEBUG-level
+failure log, Decompiler Parameter ID for large programs, `.gzf` export, a scheduled
+latest-Ghidra CI job, a real-process SIGINT shutdown test with stdin open.
+
+SKIP: gen_callgraph (their hang is a per-path visited set; ours shares one set and caps
+nodes), decompile with callees/strings (batch), listing-variable edits (ours edit
+decompiler variables), DecompilerPool (we have the shared interface plus parallel bulk),
+Ghidra 11 shims, GUI/CLI/Docker.
+
+## jtsylve/re-mcp (upstream) open PRs and issues
+
+Read 2026-11-30. #48, #53: IDA. #54/#55: the save fix we solved at the root. #46
+(`analyze_database`, on-demand analysis in `wait_for_analysis`): covered, ours says it
+only waits for analysis that was asked for and `run_auto_analysis` is a tool. #49
+(`AssertionError: Request already responded to`, MCP SDK cancellation race,
+modelcontextprotocol/python-sdk#2416, still open; our SDK 1.28.1 has the assert): not
+reproduced on our stack: 600 cancels timed around call latency on supervisor tools, and
+cancelling a running worker `execute` (the worker kept answering). Repro scripts in
+`context/measure/cancel/`. Re-run them if a client reports a dropped server after an
+interrupt.
