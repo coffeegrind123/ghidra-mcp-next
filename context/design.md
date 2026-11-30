@@ -266,6 +266,23 @@ after success; existing files need `overwrite`. The original format copies the s
 binary's permission bits. `getOptions` needs a DomainObjectService (NPE with null);
 export_program keeps each exporter's defaults.
 
+## Loading a PDB
+
+`PdbUniversalAnalyzer.doAnalysis` (what the GUI's Load PDB runs) throws "No active
+analysis session" outside `startAnalysis`: DefaultPdbApplicator reads
+TransientProgramProperties with ANALYSIS_SESSION scope, and headless
+`AutoAnalysisManager.scheduleWorker` runs its callback at once, with no session. The
+analyzer itself ignores the Control option outside developer mode. So load_pdb
+schedules a one-shot Python `Analyzer` (JImplements) whose `added` calls doAnalysis
+with our applicator options, then queues the entry-point and demangler analyzers as
+LoadPdbTask does, and drains the manager in one transaction (one undo step). Measured
+on 12.0.3 and 12.2 with tests/live/fixtures/pdb (lld-link build, CI only): 1.5 s, 0 -> 3
+named functions, 12 types; a PDB of another build is refused by GUID/age. A symbol
+server is used only when named, through Ghidra's SymbolServerService with a
+LocalSymbolStore under GHIDRA_MCP_SYMBOL_CACHE; the test serves the store over local
+HTTP. `pdb.*` classes go through `jpype.JClass`: Python's own `pdb` module shadows the
+Java package.
+
 ## Scripts
 
 `run_ghidra_script(path, args)` runs any GhidraScript (Java or Python) on the open
