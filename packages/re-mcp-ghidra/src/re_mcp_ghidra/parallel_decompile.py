@@ -25,7 +25,9 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from re_mcp_ghidra.session import session
 
@@ -42,9 +44,9 @@ PARALLEL_MIN_FUNCTIONS = 8
 
 @dataclass(frozen=True)
 class Decompiled:
-    """One function's decompiled C, or why there is none."""
+    """What extract read from one function's decompile (its C by default), or why not."""
 
-    text: str | None
+    text: Any
     error: str = ""
 
 
@@ -59,18 +61,22 @@ def _threads() -> int | None:
         return None
 
 
-def _result(res) -> Decompiled:
+def c_text(res) -> str:
+    """The default extract: the function's C."""
+    return str(res.getDecompiledFunction().getC())
+
+
+def _result(res, extract: Callable[[Any], Any]) -> Decompiled:
     if res is None:
         return Decompiled(None, "Decompilation returned no result")
     if not res.decompileCompleted():
         return Decompiled(None, str(res.getErrorMessage() or "Decompilation failed"))
-    func = res.getDecompiledFunction()
-    if func is None:
+    if res.getDecompiledFunction() is None:
         return Decompiled(None, "Decompilation returned no result")
-    return Decompiled(str(func.getC()))
+    return Decompiled(extract(res))
 
 
-def _sequential(funcs: list, timeout_s: int) -> dict[int, Decompiled]:
+def _sequential(funcs: list, timeout_s: int, extract) -> dict[int, Decompiled]:
     from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
     decomp = session.decompiler()
@@ -78,18 +84,24 @@ def _sequential(funcs: list, timeout_s: int) -> dict[int, Decompiled]:
     for func in funcs:
         try:
             out[func.getEntryPoint().getOffset()] = _result(
-                decomp.decompileFunction(func, timeout_s, TaskMonitor.DUMMY)
+                decomp.decompileFunction(func, timeout_s, TaskMonitor.DUMMY), extract
             )
         except Exception as exc:
             out[func.getEntryPoint().getOffset()] = Decompiled(None, str(exc))
     return out
 
 
-def decompile_many(funcs: list, timeout_s: int) -> dict[int, Decompiled]:
-    """Decompile *funcs*, keyed by entry point offset; every function gets an entry."""
+def decompile_many(
+    funcs: list, timeout_s: int, extract: Callable[[Any], Any] = c_text
+) -> dict[int, Decompiled]:
+    """Decompile *funcs*, keyed by entry point offset; every function gets an entry.
+
+    *extract* reads what the caller needs from each DecompileResults (on a pool
+    thread, so it must only read).
+    """
     threads = _threads()
     if len(funcs) < PARALLEL_MIN_FUNCTIONS or threads == 1:
-        return _sequential(funcs, timeout_s)
+        return _sequential(funcs, timeout_s, extract)
 
     from generic.concurrent import GThreadPool  # noqa: PLC0415
     from ghidra.app.decompiler.parallel import ParallelDecompiler  # noqa: PLC0415
@@ -121,7 +133,7 @@ def decompile_many(funcs: list, timeout_s: int) -> dict[int, Decompiled]:
         def process(self, func, monitor):
             entry = func.getEntryPoint().getOffset()
             try:
-                result = _result(_iface().decompileFunction(func, timeout_s, monitor))
+                result = _result(_iface().decompileFunction(func, timeout_s, monitor), extract)
             except Exception as exc:
                 result = Decompiled(None, str(exc))
             with lock:

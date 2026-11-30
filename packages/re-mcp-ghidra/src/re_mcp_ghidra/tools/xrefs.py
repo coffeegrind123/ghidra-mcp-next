@@ -32,6 +32,18 @@ class XrefTo(BaseModel):
     via_thunk: str = Field(
         default="", description="The thunk this reference reaches the target through, if any."
     )
+    context: list[ContextLine] | None = Field(
+        default=None,
+        description=(
+            "With context_lines: the decompiled lines around the reference (empty when "
+            "no line carries its address, e.g. folded away by the decompiler)."
+        ),
+    )
+
+
+class ContextLine(BaseModel):
+    line: int = Field(description="Line number in the function's decompiled C, from 1.")
+    text: str = Field(description="The line.")
 
 
 class XrefFrom(BaseModel):
@@ -48,6 +60,64 @@ class CallGraphEntry(BaseModel):
     callees: list[dict] = Field(default_factory=list)
     node_count: int = Field(default=0, description="Functions in the tree (root only).")
     truncated: bool = Field(default=False, description="max_nodes stopped the expansion.")
+
+
+# Per referencing function; decompile_function's default.
+CONTEXT_DECOMPILE_TIMEOUT_S = 60
+MAX_CONTEXT_LINES = 10
+
+
+def _line_map(res) -> list[tuple[str, set[int]]]:
+    """Each decompiled line's text and the addresses its tokens carry (pool thread).
+
+    Comments are left out: a warning comment carries the function's entry
+    address, so a reference at the entry (a thunk's jump) matched it instead
+    of the statement.
+    """
+    from ghidra.app.decompiler import ClangCommentToken  # noqa: PLC0415
+    from ghidra.app.decompiler.component import DecompilerUtils  # noqa: PLC0415
+
+    out = []
+    for line in DecompilerUtils.toLines(res.getCCodeMarkup()):
+        tokens = list(line.getAllTokens())
+        text = " " * int(line.getIndent()) + "".join(str(t) for t in tokens)
+        addrs = {
+            int(t.getMinAddress().getOffset())
+            for t in tokens
+            if t.getMinAddress() is not None and not isinstance(t, ClangCommentToken)
+        }
+        out.append((text.rstrip(), addrs))
+    return out
+
+
+def _add_context(items: list[dict], context_lines: int) -> None:
+    """Fill each item's context from its function's decompiled lines."""
+    from re_mcp_ghidra.parallel_decompile import decompile_many  # noqa: PLC0415
+
+    func_mgr = session.program.getFunctionManager()
+    funcs: dict[int, object] = {}
+    owner: list[object | None] = []
+    for item in items:
+        func = func_mgr.getFunctionContaining(resolve_address(item["from_address"]))
+        owner.append(func)
+        if func is not None:
+            funcs[func.getEntryPoint().getOffset()] = func
+    decompiled = decompile_many(list(funcs.values()), CONTEXT_DECOMPILE_TIMEOUT_S, _line_map)
+
+    for item, func in zip(items, owner, strict=True):
+        lines = decompiled[func.getEntryPoint().getOffset()].text if func is not None else None
+        if not lines:
+            item["context"] = []
+            continue
+        where = resolve_address(item["from_address"]).getOffset()
+        hit = next((i for i, (_, addrs) in enumerate(lines) if where in addrs), None)
+        if hit is None:
+            item["context"] = []
+            continue
+        first, last = max(0, hit - context_lines), min(len(lines), hit + context_lines + 1)
+        item["context"] = [
+            ContextLine(line=i + 1, text=lines[i][0]).model_dump() for i in range(first, last)
+        ]
 
 
 def _key(func) -> str:
@@ -67,6 +137,18 @@ def register(mcp: FastMCP) -> None:
         address: Address,
         offset: Offset = 0,
         limit: Limit = 100,
+        context_lines: Annotated[
+            int,
+            Field(
+                ge=0,
+                le=MAX_CONTEXT_LINES,
+                description=(
+                    "Also return the decompiled lines around each reference, this many "
+                    "before and after (0 for none). Decompiles each referencing function "
+                    "on the page, in parallel. Example: 2"
+                ),
+            ),
+        ] = 0,
     ) -> dict:
         """List incoming references: every place that calls, jumps to or accesses an address.
 
@@ -75,7 +157,7 @@ def register(mcp: FastMCP) -> None:
         PLT/IAT stub), references to every thunk are included, with via_thunk set to
         the thunk's address. Returns a page dict (items, total, offset, limit,
         has_more); each item has from_address, from_function, ref_type, is_call and
-        via_thunk.
+        via_thunk, plus context (decompiled lines) with context_lines.
         """
         program = session.program
         ref_mgr = program.getReferenceManager()
@@ -101,9 +183,12 @@ def register(mcp: FastMCP) -> None:
                         ref_type=str(ref_type),
                         is_call=ref_type.isCall(),
                         via_thunk=via,
-                    ).model_dump()
+                    ).model_dump(exclude_none=True)
 
-        return paginate_iter(_gen(), offset, limit)
+        page = paginate_iter(_gen(), offset, limit)
+        if context_lines:
+            _add_context(page["items"], context_lines)
+        return page
 
     @mcp.tool(annotations=ANNO_READ_ONLY, tags={"xrefs"})
     @session.require_open
