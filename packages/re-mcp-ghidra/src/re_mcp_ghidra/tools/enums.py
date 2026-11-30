@@ -58,6 +58,7 @@ class DeleteEnumResult(BaseModel):
     name: str = Field(description="Enum name.")
     old_member_count: int = Field(description="Previous member count.")
     status: str = Field(description="Status.")
+    replaced_uses: int = Field(default=0, description="Uses turned into undefined (force).")
 
 
 class AddEnumMemberResult(BaseModel):
@@ -188,13 +189,27 @@ def register(mcp: FastMCP) -> None:
         name: Annotated[
             str, Field(description="Exact name of the enum to delete. Example: 'FILE_ACCESS'")
         ],
+        force: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Delete even when the type is used: every use (data, return types, "
+                    "parameters, locals, members, typedefs) becomes undefined. Without it a "
+                    "used type is refused with TypeInUse listing the uses. Example: false"
+                )
+            ),
+        ] = False,
     ) -> DeleteEnumResult:
         """Delete a whole enum type from the data type manager.
 
-        Use delete_enum_member to remove a single value instead. Returns name,
-        old_member_count and status "deleted".
+        Use delete_enum_member to remove a single value instead. An enum still in
+        use is refused (TypeInUse) unless force. Returns name, old_member_count,
+        status "deleted" and replaced_uses.
         """
+        from re_mcp_ghidra.type_uses import refuse_if_used  # noqa: PLC0415
+
         enum_dt = _resolve_enum(name)
+        replaced = refuse_if_used(enum_dt, force)
         old_member_count = enum_dt.getCount()
 
         program = session.program
@@ -208,7 +223,12 @@ def register(mcp: FastMCP) -> None:
             program.endTransaction(tx_id, False)
             raise GhidraError(f"Failed to delete enum: {e}", error_type="DeleteFailed") from e
 
-        return DeleteEnumResult(name=name, old_member_count=old_member_count, status="deleted")
+        return DeleteEnumResult(
+            name=name,
+            old_member_count=old_member_count,
+            status="deleted",
+            replaced_uses=replaced,
+        )
 
     @mcp.tool(annotations=ANNO_MUTATE, tags={"types", "enums"})
     @session.require_open

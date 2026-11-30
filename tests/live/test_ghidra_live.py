@@ -479,6 +479,46 @@ return {"entry": hex(func.getEntryPoint().getOffset()), "by_name": by_name, "for
 """
 
 
+# Deleting a used type turns every use into undefined without a word, so the
+# delete tools refuse unless forced, and name the uses.
+DELETE_USED_TYPE = """
+import json
+from ghidra.program.model.data import (
+    CategoryPath, DataTypeConflictHandler, EnumDataType, IntegerDataType, StructureDataType,
+    TypedefDataType,
+)
+from ghidra.program.model.symbol import SourceType
+dtm = program.getDataTypeManager()
+keep = DataTypeConflictHandler.REPLACE_HANDLER
+s = StructureDataType(CategoryPath("/probe"), "ProbeUsed", 0)
+s.add(IntegerDataType.dataType, "a", None)
+s = dtm.addDataType(s, keep)
+func = program.getFunctionManager().getFunctionContaining(toAddr(START))
+func.setReturnType(dtm.getPointer(s), SourceType.USER_DEFINED)
+dtm.addDataType(StructureDataType(CategoryPath("/probe"), "ProbeFree", 4), keep)
+e = EnumDataType(CategoryPath("/probe"), "ProbeEnum", 4)
+e.add("ONE", 1)
+e = dtm.addDataType(e, keep)
+dtm.addDataType(TypedefDataType(CategoryPath("/probe"), "ProbeAlias", e), keep)
+
+def attempt(tool, **kw):
+    try:
+        return getattr(tools, tool)(**kw)
+    except Exception as exc:
+        return json.loads(str(exc))
+
+return {
+    "refused": attempt("delete_structure", name="ProbeUsed"),
+    "forced": attempt("delete_structure", name="ProbeUsed", force=True),
+    "ret_after": str(func.getReturnType().getName()),
+    "free": attempt("delete_structure", name="ProbeFree"),
+    "enum_refused": attempt("delete_enum", name="ProbeEnum"),
+    "alias": attempt("delete_data_type", name="ProbeAlias"),
+    "enum_after_alias": attempt("delete_enum", name="ProbeEnum"),
+}
+"""
+
+
 async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
     out: dict[str, Any] = {}
     out["names_default"] = await rec.tool("list_names", source="default", limit=50)
@@ -486,6 +526,12 @@ async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
     out["names_local"] = await rec.tool("list_names", include_external=False, limit=500)
     out["names_ext"] = await rec.tool("list_names", filter_pattern="^__libc_start_main$")
     out["names_funcs"] = await rec.tool("list_names", symbol_type="function", limit=50)
+    out["delete_used"] = await rec(
+        "execute",
+        database=rec.database,
+        read_only=True,
+        code=DELETE_USED_TYPE.replace("START", repr(second["start"])),
+    )
     out["hex_name"] = await rec(
         "execute",
         database=rec.database,
@@ -990,6 +1036,17 @@ def test_list_filters(run):
     # The import, plus any local symbol of the same name (an ELF GOT label).
     assert "EXTERNAL" in [i["address"][:8] for i in x["names_ext"]["items"]]
     assert {i["type"] for i in x["names_funcs"]["items"]} == {"Function"}
+    deleted = x["delete_used"]["result"]
+    assert deleted["refused"]["error_type"] == "TypeInUse"
+    assert deleted["refused"]["total"] == 1
+    assert "return type of" in deleted["refused"]["uses"][0]
+    assert deleted["forced"]["replaced_uses"] == 1
+    assert deleted["ret_after"] != "ProbeUsed *"
+    assert deleted["free"]["replaced_uses"] == 0
+    assert deleted["enum_refused"]["error_type"] == "TypeInUse"
+    assert deleted["enum_refused"]["uses"] == ["typedef ProbeAlias"]
+    assert deleted["alias"]["status"] == "deleted"
+    assert deleted["enum_after_alias"]["status"] == "deleted"
     hex_name = x["hex_name"]["result"]
     assert int(hex_name["by_name"], 16) == int(hex_name["entry"], 16)
     assert hex_name["forced"] != hex_name["by_name"]

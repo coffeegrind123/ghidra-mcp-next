@@ -51,6 +51,7 @@ class DeleteDataTypeResult(BaseModel):
     name: str = Field(description="Deleted type name.")
     category: str = Field(description="Category path.")
     status: str = Field(description="Status message.")
+    replaced_uses: int = Field(default=0, description="Uses turned into undefined (force).")
 
 
 def register(mcp: FastMCP) -> None:
@@ -147,12 +148,23 @@ def register(mcp: FastMCP) -> None:
                 "struct, function definition, ...). Example: 'DWORD_PTR'"
             ),
         ],
+        force: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Delete even when the type is used: every use (data, return types, "
+                    "parameters, locals, members, typedefs) becomes undefined. Without it a "
+                    "used type is refused with TypeInUse listing the uses. Example: false"
+                )
+            ),
+        ] = False,
     ) -> DeleteDataTypeResult:
         """Delete any data type by exact name from the program's data type manager.
 
         Works for every kind of type; delete_structure and delete_enum are the
         struct-only and enum-only variants. Revert with undo. Fails with NotFound for an
-        unknown name. Returns name, category and status "deleted".
+        unknown name, and with TypeInUse for a type still in use unless force. Returns
+        name, category, status "deleted" and replaced_uses.
         """
         program = session.program
         dtm = program.getDataTypeManager()
@@ -167,6 +179,9 @@ def register(mcp: FastMCP) -> None:
         if dt is None:
             raise GhidraError(f"Type not found: {name!r}", error_type="NotFound")
 
+        from re_mcp_ghidra.type_uses import refuse_if_used  # noqa: PLC0415
+
+        replaced = refuse_if_used(dt, force)
         cat = dt.getCategoryPath()
 
         tx_id = program.startTransaction("Delete local type")
@@ -181,4 +196,5 @@ def register(mcp: FastMCP) -> None:
             name=name,
             category=str(cat) if cat else "",
             status="deleted",
+            replaced_uses=replaced,
         )
