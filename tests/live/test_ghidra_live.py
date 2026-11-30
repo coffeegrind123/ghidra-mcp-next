@@ -466,6 +466,20 @@ return {
 """
 
 
+# Several instructions in one patch, disassembled in place (x86-64 sample).
+PATCH_ASSEMBLY = """
+start = toAddr(START)
+dry = tools.assemble_instruction(address=hex(start.getOffset()), instruction="NOP\\nRET")
+patched = tools.patch_instruction(address=hex(start.getOffset()), instruction="NOP\\nRET")
+listing = program.getListing()
+return {
+    "dry": dry["assembled_bytes"],
+    "patched": patched,
+    "at": [str(listing.getInstructionAt(start.add(i))) for i in (0, 1)],
+}
+"""
+
+
 # Auto Create Structure on the first parameter whose accesses give two or more
 # fields; inferring again extends the same structure instead of adding one.
 INFER_STRUCTURE = """
@@ -621,6 +635,14 @@ async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
         database=rec.database,
         read_only=True,
         code=DELETE_USED_TYPE.replace("START", repr(second["start"])),
+    )
+    # Ghidra builds a processor's assembler on first use (34 s for x86-64).
+    out["patch_assembly"] = await rec(
+        "execute",
+        database=rec.database,
+        read_only=True,
+        timeout_s=300,
+        code=PATCH_ASSEMBLY.replace("START", repr(second["start"])),
     )
     out["infer_structure"] = await rec(
         "execute", database=rec.database, read_only=True, timeout_s=300, code=INFER_STRUCTURE
@@ -1162,6 +1184,10 @@ def test_list_filters(run):
     assert deleted["enum_refused"]["uses"] == ["typedef ProbeAlias"]
     assert deleted["alias"]["status"] == "deleted"
     assert deleted["enum_after_alias"]["status"] == "deleted"
+    patch = x["patch_assembly"]["result"]
+    assert patch["dry"] == "90c3", patch
+    assert patch["patched"]["new_bytes"] == "90c3" and len(patch["patched"]["listing"]) == 2
+    assert patch["at"] == ["NOP", "RET"], patch
     inferred = x["infer_structure"]["result"]
     first, again = inferred["first"], inferred["again"]
     assert not first["extended"] and len(first["members"]) >= 2, first

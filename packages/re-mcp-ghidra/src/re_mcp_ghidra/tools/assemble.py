@@ -19,7 +19,6 @@ from re_mcp_ghidra.helpers import (
     format_address,
     read_memory,
     resolve_address,
-    write_memory,
 )
 from re_mcp_ghidra.session import session
 
@@ -28,21 +27,54 @@ class AssembleResult(BaseModel):
     """Result of assembling an instruction."""
 
     address: str = Field(description="Target address (hex).")
-    instruction: str = Field(description="Assembly instruction.")
+    instruction: str = Field(description="Assembly instruction(s).")
     old_bytes: str = Field(description="Previous bytes (hex).")
     assembled_bytes: str = Field(description="Assembled bytes (hex).")
-    length: int = Field(description="Instruction length in bytes.")
+    length: int = Field(description="Total length in bytes.")
 
 
 class PatchAsmResult(BaseModel):
     """Result of patching with assembly."""
 
     address: str = Field(description="Target address (hex).")
-    instruction: str = Field(description="Assembly instruction.")
+    instruction: str = Field(description="Assembly instruction(s).")
     old_bytes: str = Field(description="Previous bytes (hex).")
     new_bytes: str = Field(description="New bytes (hex).")
-    length: int = Field(description="Instruction length in bytes.")
+    length: int = Field(description="Total length in bytes.")
     patched: bool = Field(description="Whether bytes were patched.")
+    listing: list[str] = Field(
+        default_factory=list,
+        description="The instructions now in the listing, as 'address: text'.",
+    )
+
+
+# Instructions are separated by newlines (";" starts a comment in some syntaxes).
+Instructions = Annotated[
+    str,
+    Field(
+        description=(
+            "One instruction, or several separated by newlines, in the program's "
+            "assembler syntax; each is placed after the previous one. The first use per "
+            "processor builds Ghidra's assembler (about 30 s for x86-64). "
+            "Example: 'MOV EAX,0x1\nRET'"
+        )
+    ),
+]
+
+
+def _lines(instruction: str) -> list[str]:
+    lines = [line.strip() for line in instruction.splitlines() if line.strip()]
+    if not lines:
+        raise GhidraError("No instruction given.", error_type="InvalidArguments")
+    return lines
+
+
+def _assemble_lines(program, addr, lines: list[str]) -> bytes:
+    """Assemble *lines* one after another from *addr* (each at its own address)."""
+    out = b""
+    for line in lines:
+        out += _assemble_at(program, addr.add(len(out)), line)
+    return out
 
 
 def _read_bytes_hex(program, addr, length: int) -> str:
@@ -85,15 +117,9 @@ def register(mcp: FastMCP) -> None:
     @session.require_open
     def assemble_instruction(
         address: Address,
-        instruction: Annotated[
-            str,
-            Field(
-                description="One instruction in the program's assembler syntax. "
-                "Example: 'MOV EAX,0x1'"
-            ),
-        ],
+        instruction: Instructions,
     ) -> AssembleResult:
-        """Assemble one instruction for an address without writing it (dry run).
+        """Assemble instructions for an address without writing them (dry run).
 
         Use it to check encoding and length before patching; patch_instruction writes
         the result, patch_bytes writes raw hex. Returns address, instruction,
@@ -101,7 +127,7 @@ def register(mcp: FastMCP) -> None:
         """
         program = session.program
         addr = resolve_address(address)
-        assembled = _assemble_at(program, addr, instruction)
+        assembled = _assemble_lines(program, addr, _lines(instruction))
         old_bytes = _read_bytes_hex(program, addr, len(assembled))
 
         return AssembleResult(
@@ -116,26 +142,37 @@ def register(mcp: FastMCP) -> None:
     @session.require_open
     def patch_instruction(
         address: Address,
-        instruction: Annotated[
-            str,
-            Field(
-                description="One instruction in the program's assembler syntax. "
-                "Example: 'MOV EAX,0x1'"
-            ),
-        ],
+        instruction: Instructions,
     ) -> PatchAsmResult:
-        """Assemble one instruction and overwrite the bytes at an address with it.
+        """Assemble instructions and overwrite the bytes at an address with them.
 
-        Destructive; existing code units over the range are cleared and not
-        re-disassembled. Use assemble_instruction for a dry run, patch_bytes for raw
-        hex. Returns address, instruction, old_bytes, new_bytes, length and patched.
+        Destructive: the bytes are replaced and the new instructions are
+        disassembled in place (code units they overlap are cleared first). Use
+        assemble_instruction for a dry run, patch_bytes for raw hex. Returns
+        address, instruction, old_bytes, new_bytes, length, patched and listing
+        (the instructions now there).
         """
+        from ghidra.app.plugin.assembler import Assemblers  # noqa: PLC0415
+
         program = session.program
         addr = resolve_address(address)
-        assembled = _assemble_at(program, addr, instruction)
+        lines = _lines(instruction)
+        assembled = _assemble_lines(program, addr, lines)
         old_bytes = _read_bytes_hex(program, addr, len(assembled))
 
-        write_memory(program, addr, assembled, label="Patch assembly")
+        listing: list[str] = []
+        tx = program.startTransaction("Patch assembly")
+        commit = False
+        try:
+            placed = Assemblers.getAssembler(program).assemble(addr, lines)
+            listing = [f"{format_address(i.getAddress().getOffset())}: {i}" for i in placed]
+            commit = True
+        except Exception as e:
+            raise GhidraError(
+                f"Failed to patch: {instruction!r}: {e}", error_type="AssemblyFailed"
+            ) from e
+        finally:
+            program.endTransaction(tx, commit)
 
         return PatchAsmResult(
             address=format_address(addr.getOffset()),
@@ -144,4 +181,5 @@ def register(mcp: FastMCP) -> None:
             new_bytes=assembled.hex(),
             length=len(assembled),
             patched=True,
+            listing=listing,
         )
