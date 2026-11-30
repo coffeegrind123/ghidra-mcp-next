@@ -22,8 +22,14 @@ MAX_SEARCH_SECONDS = 300
 
 # Decompiled text per function entry, valid for one program revision. Any change
 # to the program (a rename, a retype, an undo) bumps the revision and empties it.
-_cache: dict[int, str] = {}
+# None marks a function that failed, so it is not decompiled again.
+_cache: dict[int, str | None] = {}
 _cache_revision: list[int] = [-1]
+
+# Functions decompiled in parallel per step; the search checks max_hits and
+# max_seconds between functions, so it overruns by at most one step's decompiles
+# (which stay cached for the next call).
+PREFETCH_CHUNK = 40
 
 
 class DecompiledHit(BaseModel):
@@ -43,19 +49,33 @@ class DecompiledSearch(BaseModel):
     seconds: float = Field(description="Time taken.")
 
 
-def _decompiled(func) -> str | None:
+def _check_revision() -> None:
     rev = int(session.program.getModificationNumber())
     if _cache_revision[0] != rev:
         _cache.clear()
         _cache_revision[0] = rev
+
+
+def _prefetch(funcs: list) -> None:
+    """Decompile the uncached functions of *funcs* in parallel into the cache."""
+    from re_mcp_ghidra.parallel_decompile import decompile_many  # noqa: PLC0415
+
+    _check_revision()
+    missing = [f for f in funcs if f.getEntryPoint().getOffset() not in _cache]
+    if missing:
+        for entry, done in decompile_many(missing, DECOMPILE_TIMEOUT_S).items():
+            _cache[entry] = done.text
+
+
+def _decompiled(func) -> str | None:
+    _check_revision()
     key = func.getEntryPoint().getOffset()
     if key not in _cache:
         from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
         res = session.decompiler().decompileFunction(func, DECOMPILE_TIMEOUT_S, TaskMonitor.DUMMY)
-        if res is None or not res.decompileCompleted():
-            return None
-        _cache[key] = str(res.getDecompiledFunction().getC())
+        ok = res is not None and res.decompileCompleted()
+        _cache[key] = str(res.getDecompiledFunction().getC()) if ok else None
     return _cache[key]
 
 
@@ -115,20 +135,25 @@ def register(mcp: FastMCP) -> None:
         hits: list[DecompiledHit] = []
         searched = failed = 0
         next_cursor = ""
-        funcs = session.program.getFunctionManager().getFunctions(True)
-        for func in funcs:
+        candidates = []
+        for func in session.program.getFunctionManager().getFunctions(True):
             entry = func.getEntryPoint().getOffset()
             if entry <= resume or func.isExternal() or func.isThunk():
                 continue
             if filt and not filt.search(func.getName()):
                 continue
+            candidates.append(func)
+
+        for index, func in enumerate(candidates):
+            entry = func.getEntryPoint().getOffset()
             if len(hits) >= max_hits or time.monotonic() - start > max_seconds:
                 # Resume just before this function, so the next call starts with it.
                 next_cursor = format(entry - 1, "x")
                 break
+            if index % PREFETCH_CHUNK == 0:
+                _prefetch(candidates[index : index + PREFETCH_CHUNK])
             text = _decompiled(func)
             searched += 1
-            resume = entry
             if text is None:
                 failed += 1
                 continue

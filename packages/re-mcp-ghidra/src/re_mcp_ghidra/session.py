@@ -278,20 +278,29 @@ class Session:
         no-ops; it is disposed when the program closes or is re-opened.
         """
         if self._decompiler is None:
-            from ghidra.app.decompiler import DecompileOptions, DecompInterface  # noqa: PLC0415
-
-            options = DecompileOptions()
-            options.grabFromProgram(self._program)
-            options.setMaxPayloadMBytes(DECOMPILER_MAX_PAYLOAD_MB)
-            iface = DecompInterface()
-            iface.setOptions(options)
-            if not iface.openProgram(self._program):
-                raise GhidraError(
-                    f"Decompiler failed to start: {iface.getLastMessage()}",
-                    error_type="DecompilationFailed",
-                )
-            self._decompiler = _SharedDecompiler(iface)
+            self._decompiler = _SharedDecompiler(self.new_decompiler())
         return self._decompiler
+
+    def new_decompiler(self):
+        """A new DecompInterface on the open program, configured as decompiler() is.
+
+        The caller owns it and must dispose() it. For work that needs its own
+        decompiler process, such as one per thread in a parallel decompile.
+        """
+        from ghidra.app.decompiler import DecompileOptions, DecompInterface  # noqa: PLC0415
+
+        options = DecompileOptions()
+        options.grabFromProgram(self._program)
+        options.setMaxPayloadMBytes(DECOMPILER_MAX_PAYLOAD_MB)
+        iface = DecompInterface()
+        iface.setOptions(options)
+        if not iface.openProgram(self._program):
+            message = iface.getLastMessage()
+            iface.dispose()
+            raise GhidraError(
+                f"Decompiler failed to start: {message}", error_type="DecompilationFailed"
+            )
+        return iface
 
     def _dispose_decompiler(self) -> None:
         if self._decompiler is not None:

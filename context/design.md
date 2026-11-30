@@ -205,6 +205,30 @@ so nothing is created there. On by default; `GHIDRA_MCP_RESTORE_FDE_FUNCTIONS=0`
 off. `wait_for_analysis` reports `restored_functions`. Not on the selected-analyzer path.
 `tests/live/test_fde_functions_live.py` (system libz: 4 orphans on 12.2 before).
 
+## Parallel decompiles
+
+`decompile_functions` and `search_decompiled` decompile through
+`parallel_decompile.decompile_many`: Ghidra's `ParallelDecompiler` with a JPype
+`QCallback`, one `DecompInterface` per pool thread (made by `session.new_decompiler()`,
+the shared interface's options), disposed when the call ends. Measured on 12.2,
+libcrypto 3 (5000 functions): 116.8 s on the shared interface, 17.1 s in parallel
+(10 threads), the same C for every function (per-function digests equal). The ten
+decompiler processes peaked at 305 MiB together. Starting them per call is cheap:
+40 functions took 0.39 s cold in parallel against 1.08 s on the warm shared
+interface, so no pool is kept between calls (idle processes would cost memory in
+every worker). Under 8 functions the shared interface is used.
+
+- Pool threads are Java threads calling into Python. The main thread is blocked in
+  `decompileFunctions` meanwhile, so no tool code runs alongside; the callbacks only
+  decompile and record results. Worked inside the worker's transaction on 12.2.
+- Pool size: Ghidra's shared "Parallel Decompiler" pool, CPUs + 1 capped at 10
+  (`SystemUtilities.getDefaultThreadPoolSize`). `GHIDRA_MCP_DECOMPILER_THREADS=<n>`
+  sets it; `1` keeps everything on the shared interface.
+- `search_decompiled` prefetches 40 candidates at a time into its revision-keyed
+  cache, then scans them in address order as before, so `max_hits` / `max_seconds`
+  overrun by at most one chunk (kept in the cache for the next call). Failures are
+  cached too (as `None`) until the program changes.
+
 ## Scripts
 
 `run_ghidra_script(path, args)` runs any GhidraScript (Java or Python) on the open

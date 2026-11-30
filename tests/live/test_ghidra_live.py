@@ -328,6 +328,17 @@ async def _analysis_cases(rec: Recorder, first: dict, second: dict) -> dict[str,
     out["dsearch_next"] = await rec.tool(
         "search_decompiled", pattern=r"return", max_hits=5, cursor=out["dsearch"]["next_cursor"]
     )
+    # The page is decompiled in parallel (one decompiler process per thread);
+    # the C must match the shared interface's, function by function.
+    out["pseudo_par"] = await rec.tool("decompile_functions", limit=30)
+    addresses = [f["address"] for f in out["pseudo_par"]["functions"]]
+    out["pseudo_seq"] = await rec(
+        "execute",
+        database=rec.database,
+        read_only=True,
+        timeout_s=300,
+        code=f"return {{a: decompile(a) for a in {addresses!r}}}",
+    )
     out["diff_same"] = await rec.tool("diff_functions", address_a=big, address_b=big)
     out["diff_other"] = await rec.tool("diff_functions", address_a=big, address_b=second["start"])
     out["cdiff_same"] = await rec.tool(
@@ -934,6 +945,10 @@ def test_analysis_tools(run):
     assert second_page["items"]
     seen = {(h["address"], h["line"]) for h in first_page["items"]}
     assert not seen & {(h["address"], h["line"]) for h in second_page["items"]}
+    par = {f["address"]: f["pseudocode"] for f in a["pseudo_par"]["functions"]}
+    assert len(par) + len(a["pseudo_par"]["errors"]) == 30
+    assert len(par) >= 25
+    assert par == a["pseudo_seq"]["result"]
     assert a["diff_other"]["similarity"] < 1.0
     same, other = a["cdiff_same"], a["cdiff_other"]
     assert same["level"] == "decompiled" and same["similarity"] == 1.0 and same["hunks"] == []
