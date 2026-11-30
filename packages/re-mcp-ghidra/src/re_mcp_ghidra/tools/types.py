@@ -107,8 +107,9 @@ def register(mcp: FastMCP) -> None:
             str,
             Field(
                 description="Type spelled as a built-in C name (int, unsigned short, "
-                "char, ...) or the name of an existing type, matched case-insensitively, "
-                "with optional trailing '*' for pointers. Example: 'char *'"
+                "char, ...), the name of an existing type (matched case-insensitively), "
+                "a category path (/my.h/S), or any form Ghidra parses (uint32_t, "
+                "char[16]), with optional trailing '*' for pointers. Example: 'char *'"
             ),
         ],
     ) -> SetTypeResult:

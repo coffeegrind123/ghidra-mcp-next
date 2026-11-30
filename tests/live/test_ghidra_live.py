@@ -466,6 +466,34 @@ return {
 """
 
 
+# C type strings every type-taking tool accepts: arrays, stdint names, Ghidra's
+# own spellings and category paths, besides the built-in names.
+TYPE_STRINGS = """
+from ghidra.program.model.data import CategoryPath, DataTypeConflictHandler, StructureDataType
+from re_mcp_ghidra.tools.structs import _parse_data_type
+dtm = program.getDataTypeManager()
+dtm.addDataType(StructureDataType(CategoryPath("/probe"), "TypeProbe", 4),
+                DataTypeConflictHandler.REPLACE_HANDLER)
+out = {}
+for text in ("int", "char[16]", "int *[4]", "uint32_t", "longlong", "/probe/TypeProbe",
+             "/probe/TypeProbe *", "TypeProbe *"):
+    dt = _parse_data_type(text)
+    out[text] = [str(dt.getName()), int(dt.getLength())]
+tools.create_structure(name="ReplaceProbe")
+for name in ("a", "b", "c"):
+    tools.add_struct_member(struct_name="ReplaceProbe", member_name=name, member_type="int")
+tools.create_structure(name="PointerLayout")
+for name, kind in (("p", "char *"), ("q", "int")):
+    tools.add_struct_member(struct_name="PointerLayout", member_name=name, member_type=kind)
+layout = tools.get_structure(name="PointerLayout")
+out["pointer_layout"] = [[m["name"], m["offset"], m["size"]] for m in layout["members"]]
+out["replaced"] = tools.add_struct_member(
+    struct_name="ReplaceProbe", member_name="x", member_type="int", offset=4
+)["replaced"]
+return out
+"""
+
+
 # A bare name shared by symbols at different addresses (in different
 # namespaces) is ambiguous: refused with the qualified candidates, which resolve.
 AMBIGUOUS_NAME = """
@@ -558,6 +586,9 @@ async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
         database=rec.database,
         read_only=True,
         code=DELETE_USED_TYPE.replace("START", repr(second["start"])),
+    )
+    out["type_strings"] = await rec(
+        "execute", database=rec.database, read_only=True, code=TYPE_STRINGS
     )
     out["ambiguous_name"] = await rec(
         "execute",
@@ -1093,6 +1124,17 @@ def test_list_filters(run):
     assert deleted["enum_refused"]["uses"] == ["typedef ProbeAlias"]
     assert deleted["alias"]["status"] == "deleted"
     assert deleted["enum_after_alias"]["status"] == "deleted"
+    types = x["type_strings"]["result"]
+    assert types["char[16]"] == ["char[16]", 16], types
+    # Pointers take the program's pointer size (8 on the x86-64 sample), not 4.
+    assert types["/probe/TypeProbe *"][1] == 8, types
+    assert types["int *[4]"][1] == 4 * types["/probe/TypeProbe *"][1], types
+    assert types["uint32_t"] == ["uint32_t", 4], types
+    assert types["longlong"] == ["longlong", 8], types
+    assert types["/probe/TypeProbe"] == ["TypeProbe", 4], types
+    assert types["TypeProbe *"][0] == "TypeProbe *", types
+    assert types["replaced"] == ["b: int"], types
+    assert types["pointer_layout"] == [["p", 0, 8], ["q", 8, 4]], types
     amb = x["ambiguous_name"]["result"]
     assert amb["bare"]["error_type"] == "InvalidArguments", amb
     assert sorted(c["name"] for c in amb["bare"]["candidates"]) == [

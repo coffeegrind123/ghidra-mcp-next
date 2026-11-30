@@ -62,6 +62,9 @@ class AddStructMemberResult(BaseModel):
     offset: int
     type: str
     status: str
+    replaced: list[str] = Field(
+        default_factory=list, description="Members the new one replaced (name: type)."
+    )
 
 
 class RetypeStructMemberResult(BaseModel):
@@ -269,7 +272,8 @@ def register(mcp: FastMCP) -> None:
             str,
             Field(
                 description="Member type: a built-in C name (int, unsigned short, char, ...), "
-                "an existing type name, with optional trailing '*' for pointers. "
+                "an existing type name or category path (/my.h/S), an array (char[16]) "
+                "or stdint name (uint32_t), with optional trailing '*' for pointers. "
                 "Example: 'char *'"
             ),
         ] = "byte",
@@ -288,13 +292,16 @@ def register(mcp: FastMCP) -> None:
         """Append a member to a struct/union, or place it at a byte offset over existing bytes.
 
         Use retype_struct_member or rename_struct_member to change an existing member.
-        Returns struct_name, member_name, the actual offset, type and status "added".
+        At an offset, a member starting there is replaced (named in replaced); one the
+        new member would only partly overlap is refused. Returns struct_name,
+        member_name, the actual offset, type, status "added" and replaced.
         """
 
         dt = _resolve_struct(struct_name)
         program = session.program
 
         member_dt = _parse_data_type(member_type)
+        replaced: list[str] = []
 
         tx_id = program.startTransaction("Add struct member")
         try:
@@ -302,6 +309,7 @@ def register(mcp: FastMCP) -> None:
                 dt.add(member_dt, size or member_dt.getLength(), member_name, None)
                 actual_offset = dt.getLength() - (size or member_dt.getLength())
             else:
+                replaced = _defined_in(dt, offset, size or member_dt.getLength())
                 dt.replaceAtOffset(
                     offset, member_dt, size or member_dt.getLength(), member_name, None
                 )
@@ -317,6 +325,7 @@ def register(mcp: FastMCP) -> None:
             offset=actual_offset,
             type=member_type,
             status="added",
+            replaced=replaced,
         )
 
     @mcp.tool(annotations=ANNO_MUTATE, tags={"structs"})
@@ -339,8 +348,9 @@ def register(mcp: FastMCP) -> None:
         new_type: Annotated[
             str,
             Field(
-                description="New type: built-in C name or existing type name, optional "
-                "trailing '*'. Example: 'unsigned int'"
+                description="New type: built-in C name, existing type name or category "
+                "path, array (char[16]) or stdint name, optional trailing '*'. "
+                "Example: 'unsigned int'"
             ),
         ],
     ) -> RetypeStructMemberResult:
@@ -516,6 +526,15 @@ def register(mcp: FastMCP) -> None:
         )
 
 
+def _defined_in(dt, offset: int, length: int) -> list[str]:
+    """Defined members starting in [offset, offset + length): what a replace removes."""
+    return [
+        f"{c.getFieldName() or f'field_{c.getOffset():#x}'}: {c.getDataType().getName()}"
+        for c in dt.getDefinedComponents()
+        if offset <= c.getOffset() < offset + length
+    ]
+
+
 def _parse_data_type(type_str: str):
     """Parse a C type string into a Ghidra DataType."""
     from ghidra.program.model.data import (  # noqa: PLC0415
@@ -564,15 +583,17 @@ def _parse_data_type(type_str: str):
         "undefined8": Undefined8DataType.dataType,
     }
 
-    clean = type_str.strip().lower()
+    text = type_str.strip()
+    clean = text.lower()
 
-    # Check for pointer types
+    # Pointers get the program's pointer size from its type manager: a bare
+    # PointerDataType(base) is 4 bytes, which made "char *" members 4 bytes on
+    # 64-bit programs and shifted every later member.
     if clean.endswith("*"):
-        base = clean[:-1].strip()
-        if base:
-            base_dt = _parse_data_type(base)
-            return PointerDataType(base_dt)
-        return PointerDataType(VoidDataType.dataType)
+        base = text[:-1].strip()
+        base_dt = _parse_data_type(base) if base else VoidDataType.dataType
+        dtm = session.program.getDataTypeManager() if session.program else None
+        return PointerDataType(base_dt, dtm)
 
     dt = type_map.get(clean)
     if dt is not None:
@@ -585,5 +606,25 @@ def _parse_data_type(type_str: str):
         for existing_dt in dtm.getAllDataTypes():
             if existing_dt.getName().lower() == clean:
                 return existing_dt
+        if text.startswith("/"):
+            by_path = dtm.getDataType(text)
+            if by_path is not None:
+                return by_path
+        parsed = _ghidra_parse(dtm, text)
+        if parsed is not None:
+            return parsed
 
     raise GhidraError(f"Unknown data type: {type_str!r}", error_type="InvalidArgument")
+
+
+def _ghidra_parse(dtm, text: str):
+    """Ghidra's own type-string parser: arrays (char[16], int *[4]), names from the
+    built-in and open archives (uint32_t), Ghidra spellings (longlong). None if it
+    cannot parse *text*."""
+    from ghidra.util.data import DataTypeParser  # noqa: PLC0415
+
+    parser = DataTypeParser(dtm, dtm, None, DataTypeParser.AllowedDataTypes.ALL)
+    try:
+        return parser.parse(text)
+    except Exception:
+        return None
