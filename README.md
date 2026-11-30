@@ -119,6 +119,7 @@ Every tool is listed in [docs/tools.md](docs/tools.md).
 | `GHIDRA_MCP_SHARED_PROJECTS` | `~/.local/share/ghidra-mcp-next/shared` | Local projects bound to server repositories |
 | `GHIDRA_MCP_PROJECT_LINKS_DIR` | `<tmp>/ghidra-mcp-next-<uid>/links` | Ghidra 12.1+ refuses a project path with an element starting with `.` or holding characters other than letters, digits and `.-=@ _()[]~+`; such a project directory is opened through a symlink here (the files stay in place). Must be a path Ghidra accepts, owned by this user |
 | `GHIDRA_MCP_SCRIPT_DIRS` | unset | Extra GhidraScript directories (`:`-separated), searched before `~/ghidra_scripts` and Ghidra's own |
+| `GHIDRA_MCP_SYMBOL_CACHE` | `~/.cache/ghidra-mcp-next/symbols` | Local symbol store for PDBs `load_pdb` downloads (only when it is given `symbol_server`) |
 | `GHIDRA_MCP_DISABLE_EXECUTE` | unset | `1` removes `execute` (arbitrary Python in the server) and limits `run_ghidra_script` to scripts inside the script directories |
 | `GHIDRA_MCP_DISABLE_BATCH` | unset | `1` removes `batch` |
 | `GHIDRA_MCP_DISABLE_TOOL_SEARCH` | unset | `1` lists every tool instead of 22 plus search |

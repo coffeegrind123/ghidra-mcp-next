@@ -27,6 +27,7 @@ signature and documentation.
 | `is_return_instruction` |  | Test whether the instruction at an address ends the function (terminal flow). |
 | `list_analyzers` |  | List the program's auto-analysis analyzers with their settings. |
 | `list_switches` |  | Scan every function for computed-jump instructions (switch/jump tables), paginated. |
+| `load_pdb` |  | Load a Windows PDB: apply its types, symbol names and function signatures. |
 | `reanalyze_range` |  | Disassemble from start_address to end_address, then rerun auto-analysis. |
 | `run_auto_analysis` |  | Run Ghidra's auto-analysis again on the open program, and wait. |
 | `score_documentation` |  | Rank functions by how much documentation they still need, worst first. |
