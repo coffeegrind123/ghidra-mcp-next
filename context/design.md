@@ -283,6 +283,18 @@ LocalSymbolStore under GHIDRA_MCP_SYMBOL_CACHE; the test serves the store over l
 HTTP. `pdb.*` classes go through `jpype.JClass`: Python's own `pdb` module shadows the
 Java package.
 
+## Import options
+
+`ProgramLoader.Builder.addLoaderArg` matches `Option.getArg()` (`-loader-baseAddr`) and
+only logs "Skipping unsupported" for anything else: measured on 12.2, "Base Address"
+and a misspelling were both accepted and a raw blob still loaded at 0.
+`import_options.resolve` chooses the load spec as ProgramLoader does
+(LcsHintLoadSpecChooser with a language, else first preferred), passes that loader
+explicitly, matches names by display name or argument (with or without `-loader-`),
+parses each value with the option's own parser (addresses need the language) and
+refuses unknown names, unsettable options (no arg) and bad values with the loader's
+option list. A reopen with loader options is refused (they only apply to an import).
+
 ## Scripts
 
 `run_ghidra_script(path, args)` runs any GhidraScript (Java or Python) on the open
