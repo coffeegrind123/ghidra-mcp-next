@@ -307,6 +307,39 @@ async def _export_cases(rec: Recorder, binary: Path, second: dict) -> dict[str, 
     return out
 
 
+# apply_function_signatures: a definition in the program applied by name, kept over a
+# user prototype unless replace, a bundled archive by name, and an unknown archive.
+APPLY_SIGNATURES = """
+import json
+from ghidra.program.model.data import (
+    CharDataType, FunctionDefinitionDataType, IntegerDataType, ParameterDefinitionImpl,
+    PointerDataType, DataTypeConflictHandler,
+)
+fdef = FunctionDefinitionDataType("probe_sig")
+fdef.setReturnType(IntegerDataType.dataType)
+fdef.setArguments([
+    ParameterDefinitionImpl("count", IntegerDataType.dataType, None),
+    ParameterDefinitionImpl("text", PointerDataType(CharDataType.dataType), None),
+])
+program.getDataTypeManager().addDataType(fdef, DataTypeConflictHandler.REPLACE_HANDLER)
+tools.rename_function(address=START, new_name="probe_sig")
+
+def attempt(**params):
+    try:
+        return tools.apply_function_signatures(**params)
+    except Exception as exc:
+        return json.loads(str(exc))
+
+out = {"first": attempt(archive="program", functions=[START])}
+tools.set_function_prototype(address=START, type_string="long probe_sig(long a)")
+out["kept"] = attempt(archive="program", functions=[START])
+out["replaced"] = attempt(archive="program", functions=[START], replace=True)
+out["bundled"] = attempt(archive="generic_clib_64", limit=3)
+out["missing"] = attempt(archive="no_such_archive")
+return out
+"""
+
+
 # Three declarations in one header: every one must land in the program.
 MULTI_DECL_HEADER = """
 typedef struct hdr_a { int x; int y; } hdr_a_t;
@@ -766,6 +799,13 @@ async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
         database=rec.database,
         read_only=True,
         code=SPACED_LABEL.replace("START", repr(second["start"])),
+    )
+    out["apply_signatures"] = await rec(
+        "execute",
+        database=rec.database,
+        read_only=True,
+        timeout_s=120,
+        code=APPLY_SIGNATURES.replace("START", repr(second["start"])),
     )
     out["funcs_named"] = await rec.tool("list_functions", exclude_default_names=True, limit=500)
     await rec.tool("tag_function", address=second["start"], add=["listcase"])
@@ -1593,3 +1633,21 @@ def test_export_gzf_carries_unsaved_changes(run):
     x = run["export"]
     assert x["gzf_ready"]["status"] == "ready", x["gzf_ready"]
     assert x["gzf_bytes"]["hex_data"].replace(" ", "").lower() == "cccc", x["gzf_bytes"]
+
+
+def test_apply_function_signatures(run):
+    sig = run["lists"]["apply_signatures"]
+    assert sig["is_error"] is False, sig
+    x = sig["result"]
+    first = x["first"]
+    assert first["applied_count"] == 1, first
+    assert first["applied"][0]["after"] == "int probe_sig(int count, char * text)", first
+    # A user prototype outranks an imported signature unless replace.
+    assert x["kept"]["applied_count"] == 0, x["kept"]
+    assert x["replaced"]["applied"][0]["after"] == "int probe_sig(int count, char * text)"
+    bundled = x["bundled"]
+    assert bundled["archive"].endswith("generic_clib_64.gdt"), bundled
+    assert bundled["definitions"] > 1000
+    assert len(bundled["applied"]) <= 3
+    assert x["missing"]["error_type"] == "NotFound"
+    assert "generic_clib_64" in x["missing"]["error"]
