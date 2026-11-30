@@ -19,6 +19,7 @@ from re_mcp_ghidra.helpers import (
     HexBytes,
     format_address,
     read_memory,
+    relocation_warnings,
     resolve_address,
     write_memory,
 )
@@ -32,6 +33,10 @@ class PatchBytesResult(BaseModel):
     size: int = Field(description="Number of bytes patched.")
     old_bytes: str = Field(description="Previous bytes (hex).")
     new_bytes: str = Field(description="New bytes (hex).")
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Problems the patch did not stop, such as overlapping a relocation.",
+    )
 
 
 class CreateFunctionResult(BaseModel):
@@ -71,7 +76,8 @@ def register(mcp: FastMCP) -> None:
         Existing code units over the range are cleared first. Use patch_instruction to
         assemble and write an instruction from text instead of raw bytes. Accepts up to
         1 MB. Returns address, size, old_bytes and new_bytes (hex; old_bytes is empty
-        when the previous bytes were unreadable).
+        when the previous bytes were unreadable) and warnings (e.g. the patch overlaps
+        a relocation, which export_program restores by default).
         """
         program = session.program
         memory = program.getMemory()
@@ -108,6 +114,7 @@ def register(mcp: FastMCP) -> None:
             size=len(new_bytes),
             old_bytes=old_bytes,
             new_bytes=new_bytes.hex(),
+            warnings=relocation_warnings(program, addr, len(new_bytes)),
         )
 
     @mcp.tool(annotations=ANNO_MUTATE, tags={"modification"})
