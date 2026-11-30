@@ -190,9 +190,17 @@ one-shot analyzer, not `setPdbFileOption`: see design.md "Loading a PDB").
 
 MAYBE: ChromaDB semantic search (general-text model, never re-indexed after edits; ours is
 exact and invalidated per revision: decide by top-5 hit rate against regex), bulk
-directory import (only with library linking), close-time save deadline and its DEBUG-level
-failure log, Decompiler Parameter ID for large programs, a scheduled
-latest-Ghidra CI job, a real-process SIGINT shutdown test with stdin open.
+directory import (only with library linking), Decompiler Parameter ID for large programs, a scheduled
+latest-Ghidra CI job.
+
+MAYBE measured and fixed: real-process SIGINT with stdin open. Ctrl-C lost unsaved edits
+and the supervisor never exited; now it saves every database and exits 130
+(design.md "Supervisor signals").
+
+MAYBE measured and fixed: close-time save. A failed save at close lost the changes
+silently (worker released the program, supervisor dropped the error, DEBUG log); now
+close_database saves first and refuses to close on failure (design.md "Closing with
+unsaved changes").
 
 SKIP: gen_callgraph (their hang is a per-path visited set; ours shares one set and caps
 nodes), decompile with callees/strings (batch), listing-variable edits (ours edit
