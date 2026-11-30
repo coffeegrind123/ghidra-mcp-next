@@ -320,6 +320,11 @@ async def _analysis_cases(rec: Recorder, first: dict, second: dict) -> dict[str,
     out["gaps"] = await rec.tool("find_code_gaps", min_size=1)
     big = out["metrics"]["items"][0]["address"]
     out["big"] = big
+    out["dis_all"] = await rec.tool("disassemble_function", address=big, limit=5000)
+    out["dis_page1"] = await rec.tool("disassemble_function", address=big, limit=5)
+    out["dis_page2"] = await rec.tool(
+        "disassemble_function", address=big, offset=5, limit=5, include_bytes=False
+    )
     out["pcode_low"] = await rec.tool("get_function_pcode", address=big, level="low", limit=10)
     out["pcode_high"] = await rec.tool("get_function_pcode", address=big, level="high", limit=10)
     out["dataflow"] = await rec.tool(
@@ -1167,6 +1172,16 @@ def test_analysis_tools(run):
     assert a["pcode_low"]["total"] > 0 and a["pcode_high"]["total"] > 0
     assert a["dataflow"]["steps"] or a["dataflow"]["stops"]
     assert a["diff_same"]["similarity"] == 1.0
+    whole, page1, page2 = a["dis_all"], a["dis_page1"], a["dis_page2"]
+    assert whole["instruction_count"] == len(whole["instructions"]) > 10
+    assert not whole["has_more"]
+    assert page1["instruction_count"] == whole["instruction_count"] and page1["has_more"]
+    assert page1["instructions"] == whole["instructions"][:5]
+    assert [i["address"] for i in page2["instructions"]] == [
+        i["address"] for i in whole["instructions"][5:10]
+    ]
+    assert all(i["bytes"] == "" for i in page2["instructions"])
+    assert all(i["bytes"] for i in page1["instructions"])
     first_page, second_page = a["dsearch"], a["dsearch_next"]
     assert len(first_page["items"]) >= 5 and first_page["next_cursor"]
     assert second_page["items"]
