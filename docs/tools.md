@@ -118,6 +118,12 @@ signature and documentation.
 | `rename_enum` |  | Rename an enum type itself; its members are unchanged. |
 | `rename_enum_member` |  | Rename the enum member that has a given value, keeping the value. |
 
+## export
+
+| Tool | Listed | What it does |
+|---|---|---|
+| `export_program` |  | Write the program to a file: a patched binary, memory, a .gzf, C, XML or SARIF. |
+
 ## functions
 
 | Tool | Listed | What it does |

@@ -246,6 +246,26 @@ with `TypeInUse` (first 20 uses plus the total) unless `force`, and report
 before 2ac9312, which silently hit another address); other digits decimal; a word that
 is valid hex and a symbol name (`dead`) resolves to the symbol first.
 
+## Program export
+
+Measured on 12.2 (source identical in 12.0.3 and 12.1.4), sample /bin/true (PIE, 67
+relocations). `OriginalFileExporter` writes the file's modified bytes, then puts the
+original bytes back over every APPLIED / APPLIED_OTHER relocation that is file-backed:
+the unpatched export is byte-identical to the input, and a patch over a relocated byte
+is dropped without a message. patch_bytes / patch_instruction now warn when they
+overlap an applied relocation (`relocation_warnings`), and export_program has
+`relocations="keep"` (FileBytes' modified stream as is, loader values included).
+It only writes the first FileBytes (warning when there are more).
+
+`GzfExporter` refuses while any transaction is open ("Unable to lock due to active
+transaction"), so export_program is in NOT_IN_TRANSACTION. Exporters signal most
+failures through `getMessageLog()` with `false`, not by raising; Intel HEX on a 64-bit
+space leaves a 0-byte file. XML and SARIF write `<stem>.bytes` beside the target.
+Everything is exported into a temp directory beside the target and moved into place
+after success; existing files need `overwrite`. The original format copies the source
+binary's permission bits. `getOptions` needs a DomainObjectService (NPE with null);
+export_program keeps each exporter's defaults.
+
 ## Scripts
 
 `run_ghidra_script(path, args)` runs any GhidraScript (Java or Python) on the open

@@ -76,7 +76,7 @@ ignore = [
 [tool.ruff.lint.isort]
 known-third-party = [
     "fastmcp", "mcp",
-    "pyghidra", "ghidra", "java", "generic", "jpype",
+    "pyghidra", "ghidra", "java", "generic", "jpype", "sarif",
 ]
 
 [tool.pytest.ini_options]

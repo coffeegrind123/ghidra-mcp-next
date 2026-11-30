@@ -85,6 +85,9 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         funcs = await rec.tool("list_functions", limit=2)
         first, second = funcs["items"][0], funcs["items"][1]
         out["first"], out["second"] = first, second
+        # Before any other case changes bytes: the unpatched export must match the input.
+        out["export"] = await _export_cases(rec, binary, second)
+        rec.database = db
 
         out["rollback"] = await rec(
             "batch",
@@ -232,6 +235,75 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         rec.database = reopened["database"]
         await rec("wait_for_analysis", database=rec.database)
         out["persisted"] = await rec.tool("get_function", address=second["start"])
+    return out
+
+
+# File offsets of a function entry and of the first applied, file-backed relocation.
+EXPORT_OFFSETS = """
+mem = program.getMemory()
+entry = toAddr(START)
+out = {"entry_offset": mem.getAddressSourceInfo(entry).getFileOffset()}
+for r in program.getRelocationTable().getRelocations():
+    if str(r.getStatus()) not in ("APPLIED", "APPLIED_OTHER"):
+        continue
+    info = mem.getAddressSourceInfo(r.getAddress())
+    if info is not None and info.getFileOffset() >= 0:
+        out["reloc"] = hex(r.getAddress().getOffset())
+        out["reloc_offset"] = info.getFileOffset()
+        break
+return out
+"""
+
+
+async def _export_cases(rec: Recorder, binary: Path, second: dict) -> dict[str, Any]:
+    """export_program in each format, before and after patching; patches undone after."""
+    out_dir = binary.parent / "exports"
+    out_dir.mkdir()
+    out: dict[str, Any] = {"dir": str(out_dir), "source": str(binary)}
+    offsets = await rec(
+        "execute",
+        database=rec.database,
+        read_only=True,
+        code=EXPORT_OFFSETS.replace("START", repr(second["start"])),
+    )
+    out["offsets"] = offsets["result"]
+
+    def export(name: str, **params: Any):
+        return rec.tool("export_program", path=str(out_dir / name), **params)
+
+    out["clean"] = await export("clean.bin")
+    out["exists"] = await export("clean.bin")
+    out["overwrite"] = await export("clean.bin", overwrite=True)
+    out["in_batch"] = await rec(
+        "batch",
+        database=rec.database,
+        ops=[{"tool": "export_program", "params": {"path": str(out_dir / "b.bin")}}],
+    )
+
+    # Before the patch below breaks the function's code.
+    out["c"] = await export("one.c", format="c", functions=[second["start"]])
+    out["second_name"] = (await rec.tool("get_function", address=second["start"]))["name"]
+
+    out["patch_entry"] = await rec.tool("patch_bytes", address=second["start"], hex_bytes="cc cc")
+    out["patch_reloc"] = await rec.tool(
+        "patch_bytes", address=out["offsets"]["reloc"], hex_bytes="41"
+    )
+    out["patched"] = await export("patched.bin")
+    out["kept"] = await export("kept.bin", relocations="keep")
+    out["raw"] = await export("memory.bin", format="raw")
+    out["xml"] = await export("prog.xml", format="xml")
+    out["hex"] = await export("prog.hex", format="intel_hex")
+    out["gzf"] = await export("prog.gzf", format="gzf")
+    await rec.tool("undo")
+    await rec.tool("undo")
+
+    # The packed database carries the unsaved patch.
+    opened = await rec("open_database", file_path=str(out_dir / "prog.gzf"))
+    rec.database = opened["database"]
+    out["gzf_ready"] = await rec("wait_for_analysis", database=rec.database)
+    out["gzf_bytes"] = await rec.tool("read_bytes", address=second["start"], size=2)
+    await rec("close_database", database=rec.database, save=False)
+    out["files"] = sorted(p.name for p in out_dir.iterdir())
     return out
 
 
@@ -1451,3 +1523,73 @@ def test_save_reopen_from_project(run):
     assert run["save"]["is_error"] is False
     assert run["project_files"]["files"] == ["/sample"]
     assert run["persisted"].get("name") == f"handler_{run['second']['start']}", run["persisted"]
+
+
+def _sha(path: str) -> str:
+    import hashlib  # noqa: PLC0415
+
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def test_export_original_file_unchanged_is_identical(run):
+    x = run["export"]
+    clean = x["clean"]
+    assert clean["is_error"] is False, clean
+    assert clean["files"][0]["sha256"] == _sha(x["source"])
+    assert _sha(clean["files"][0]["path"]) == _sha(x["source"])
+    assert clean["changed_bytes"] == 0
+    # Same permission bits as the binary it came from (executable stays executable).
+    assert (
+        os.stat(clean["files"][0]["path"]).st_mode & 0o777 == os.stat(x["source"]).st_mode & 0o777
+    )
+    assert clean["relocations_reverted"] > 0
+
+
+def test_export_refuses_existing_file_unless_overwrite(run):
+    x = run["export"]
+    assert x["exists"]["is_error"] is True
+    assert x["exists"]["error_type"] == "FileExists", x["exists"]
+    assert x["overwrite"]["is_error"] is False, x["overwrite"]
+    assert x["in_batch"]["is_error"] is True
+
+
+def test_patch_over_relocation_warns(run):
+    x = run["export"]
+    assert x["patch_entry"]["warnings"] == []
+    assert any("relocation" in w for w in x["patch_reloc"]["warnings"]), x["patch_reloc"]
+
+
+def test_export_patched_original(run):
+    x = run["export"]
+    off = x["offsets"]
+    patched = Path(x["patched"]["files"][0]["path"]).read_bytes()
+    assert patched[off["entry_offset"] : off["entry_offset"] + 2] == b"\xcc\xcc"
+    assert {"offset": off["entry_offset"], "length": 2} in x["patched"]["changed_ranges"]
+    # Ghidra reverts relocated bytes to the file's own: the patch there is not written.
+    source = Path(x["source"]).read_bytes()
+    assert patched[off["reloc_offset"]] == source[off["reloc_offset"]]
+    assert any("relocation" in w for w in x["patched"]["warnings"]), x["patched"]
+    kept = Path(x["kept"]["files"][0]["path"]).read_bytes()
+    assert kept[off["reloc_offset"]] == 0x41
+    assert kept[off["entry_offset"] : off["entry_offset"] + 2] == b"\xcc\xcc"
+
+
+def test_export_other_formats(run):
+    x = run["export"]
+    for key in ("raw", "c", "xml", "gzf"):
+        assert x[key]["is_error"] is False, x[key]
+        assert all(f["size"] > 0 for f in x[key]["files"]), x[key]
+    c_text = Path(x["c"]["files"][0]["path"]).read_text()
+    assert x["second_name"] + "(" in c_text
+    assert len(x["xml"]["files"]) == 2  # the .xml and its .bytes sidecar
+    # Intel HEX cannot address 64-bit spaces: an error, and no empty file left.
+    assert x["hex"]["is_error"] is True, x["hex"]
+    assert "32 bits" in x["hex"]["error"]
+    assert "prog.hex" not in x["files"]
+    assert not [f for f in x["files"] if f.startswith(".ghidra-export")]
+
+
+def test_export_gzf_carries_unsaved_changes(run):
+    x = run["export"]
+    assert x["gzf_ready"]["status"] == "ready", x["gzf_ready"]
+    assert x["gzf_bytes"]["hex_data"].replace(" ", "").lower() == "cccc", x["gzf_bytes"]
