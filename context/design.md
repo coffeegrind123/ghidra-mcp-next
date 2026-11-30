@@ -314,6 +314,19 @@ add and edit, comment; inside an open transaction too; a rollback moves it on), 
 decompile does not. A repeat of a large /bin/ls function cost 0.2-2 s each time; a hit
 is free. Failed or timed-out results are not cached.
 
+## Closing with unsaved changes
+
+Reproduced on 12.2: rename, delete the project's `.rep`, close_database returned
+`{"status": "closed"}` and the rename was gone. Three layers: the worker's
+`session.close` raised CloseFailed but released the program in `finally`; the
+supervisor's `_shutdown_worker` never read the worker's result (a tool error is a
+result, not an exception) and logged transport failures at DEBUG; and the close's
+save ran under a 60 s deadline. Now close_database, when it will stop the worker, saves
+first through save_database (heartbeat, no deadline) and refuses to close if that
+fails, leaving the database open with its changes; the worker keeps a program whose
+save failed; `_shutdown_worker` reads the result, returns `saved`/`error` and logs
+failures at ERROR (shutdown and disconnect have no caller to tell).
+
 ## Scripts
 
 `run_ghidra_script(path, args)` runs any GhidraScript (Java or Python) on the open

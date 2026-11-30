@@ -2751,3 +2751,80 @@ class TestSupervisorSaveDatabase:
             await mcp.call_tool("save_database", {"database": "db1", **call_params})
         pool.proxy_to_worker.assert_called_once()
         assert pool.proxy_to_worker.call_args[0][2] == expected
+
+
+# ---------------------------------------------------------------------------
+# ProxyMCP.close_database — a failed save must not lose the changes
+# ---------------------------------------------------------------------------
+
+
+class TestSupervisorCloseSaves:
+    """close_database saves through save_database first and refuses to close on failure.
+
+    Before: the worker's close result was never read, so a save that failed inside
+    the worker came back as an error result, was dropped, and the worker was
+    stopped with its changes; a timeout or transport error was logged at DEBUG.
+    """
+
+    @staticmethod
+    def _make_proxy(save_result: types.CallToolResult):
+        mcp = ProxyMCP(backend=GhidraBackend, lifespan=None)
+        pool = mcp.worker_pool
+        worker = _add_worker(pool, "db1", {})
+        pool.proxy_to_worker = AsyncMock(return_value=save_result)
+        return mcp, pool, worker
+
+    @pytest.mark.asyncio
+    async def test_failed_save_keeps_the_database_open(self):
+        mcp, pool, _ = self._make_proxy(_error_call_result("Save failed: disk gone"))
+        with (
+            patch("re_mcp.supervisor.try_get_session_id", return_value=None),
+            pytest.raises(ToolError, match="disk gone") as raised,
+        ):
+            await mcp.call_tool("close_database", {"database": "db1"})
+        assert "still open" in str(raised.value)
+        assert "db1" in pool._id_to_path
+        assert pool.proxy_to_worker.call_args[0][1] == "save_database"
+
+    @pytest.mark.asyncio
+    async def test_saves_then_closes(self):
+        mcp, pool, _ = self._make_proxy(_ok_result({"status": "saved", "path": "/tmp/db1"}))
+        with patch("re_mcp.supervisor.try_get_session_id", return_value=None):
+            result = await mcp.call_tool("close_database", {"database": "db1"})
+        data = result.structured_content
+        assert data["status"] == "closed"
+        assert data["saved"] is True
+        assert "db1" not in pool._id_to_path
+
+    @pytest.mark.asyncio
+    async def test_save_false_does_not_save(self):
+        mcp, pool, _ = self._make_proxy(_ok_result({}))
+        with patch("re_mcp.supervisor.try_get_session_id", return_value=None):
+            result = await mcp.call_tool("close_database", {"database": "db1", "save": False})
+        pool.proxy_to_worker.assert_not_called()
+        assert result.structured_content["saved"] is False
+
+    @pytest.mark.asyncio
+    async def test_detach_does_not_save(self):
+        mcp, pool, worker = self._make_proxy(_ok_result({}))
+        worker.attach("s1")
+        worker.attach("s2")
+        with patch("re_mcp.supervisor.try_get_session_id", return_value="s1"):
+            result = await mcp.call_tool("close_database", {"database": "db1"})
+        pool.proxy_to_worker.assert_not_called()
+        assert result.structured_content["status"] == "detached"
+
+    @pytest.mark.asyncio
+    async def test_failed_close_is_reported_and_logged(self, caplog):
+        pool = _setup_pool([])
+        worker = _add_worker(pool, "db1", {})
+        worker.client = MagicMock()
+        worker.client.call_tool_mcp = AsyncMock(
+            return_value=_error_call_result("Error saving database: boom")
+        )
+        pool._close_client = AsyncMock()
+        with caplog.at_level(logging.ERROR, logger="re_mcp.worker_provider"):
+            result = await pool._shutdown_worker(worker, save=True)
+        assert result["saved"] is False
+        assert "boom" in result["error"]
+        assert any("boom" in r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR)

@@ -1716,17 +1716,39 @@ class WorkerPoolProvider(Provider):
                 await spawn_task
         await worker.cancel_analysis()
 
+        error = ""
         try:
             if worker.client and worker.state != WorkerState.DEAD:
                 try:
                     async with asyncio.timeout(60):
                         async with worker.dispatch():
-                            await worker.client.call_tool_mcp("close_database", {"save": save})
-                except Exception:
-                    log.debug("close_database on worker %s failed", db_id, exc_info=True)
+                            result = await worker.client.call_tool_mcp(
+                                "close_database", {"save": save}
+                            )
+                    if result.isError:
+                        error = parse_result(result).get("error") or "close_database failed"
+                except Exception as exc:
+                    error = f"close_database did not finish: {exc!r}"
+                if error:
+                    # Nobody may be waiting for this (shutdown, disconnect): never quiet.
+                    log.error("Closing database %s: %s", db_id, error)
         finally:
             await self._close_client(worker)
-        return {"status": "closed", "database": db_id}
+        closed: dict[str, Any] = {
+            "status": "closed",
+            "database": db_id,
+            "saved": save and not error,
+        }
+        if error:
+            closed["error"] = error
+        return closed
+
+    def would_terminate(self, worker: Worker, session_id: str | None, *, force: bool) -> bool:
+        """Whether close_for_session(worker, session_id, force=force) would stop the worker."""
+        if force or session_id is None:
+            return True
+        others = worker.session_count - (1 if worker.is_attached(session_id) else 0)
+        return others <= 0
 
     async def close_for_session(
         self,
