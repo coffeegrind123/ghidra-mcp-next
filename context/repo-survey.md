@@ -31,7 +31,7 @@ Measured and skipped:
   ordering rule does not apply.
 
 Still MAYBE (decide by demand): analyze_data_region, list_data_by_xrefs, BSim as the
-fuzzy engine, rule-driven API/IOC scans, program options, resize_struct, .gzf export,
+fuzzy engine, rule-driven API/IOC scans, program options, resize_struct,
 list_shadowed_globals, partition_program. SKIP: ~28 tools (covered, stubs, broken, GUI,
 debugger, emulation).
 
@@ -159,10 +159,13 @@ Ported:
 | make_byte_pattern: operand bits from `getOperandValueMask` for operands that refer to addresses, plus relocated bytes, become wildcards; grows until `Memory.findBytes` matches once | 3b58ebc |
 
 PORT done: program export, `export_program` (0443eaa), with the relocation warning on
-patches (0db0888).
+patches (0db0888). It also covers the `.gzf` export MAYBE (bethington, ReVa).
 
-MAYBE: struct replace from C text in a non-root category; raw-loader import with base
-address; decompile cache keyed by modification number.
+MAYBEs measured and ported (12.2): struct replace from C text in a non-root category
+(parse_c_source / parse_type_declaration `category`: a same-named struct elsewhere was
+silently duplicated in the root); raw-loader import with base address (open_database
+`loader` / `loader_options`: Ghidra ignored unknown loader args with a log line);
+decompile cache keyed by modification number (repeats of large functions cost 0.2-2 s).
 
 SKIP: struct merge (batch covers it), field xrefs (ours uses the decompiler finder),
 rename_symbols_batch (partial success; our batch is atomic), Origin header (the daemon
@@ -188,7 +191,7 @@ one-shot analyzer, not `setPdbFileOption`: see design.md "Loading a PDB").
 MAYBE: ChromaDB semantic search (general-text model, never re-indexed after edits; ours is
 exact and invalidated per revision: decide by top-5 hit rate against regex), bulk
 directory import (only with library linking), close-time save deadline and its DEBUG-level
-failure log, Decompiler Parameter ID for large programs, `.gzf` export, a scheduled
+failure log, Decompiler Parameter ID for large programs, a scheduled
 latest-Ghidra CI job, a real-process SIGINT shutdown test with stdin open.
 
 SKIP: gen_callgraph (their hang is a per-path visited set; ours shares one set and caps
