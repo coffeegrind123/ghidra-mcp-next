@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 from re_mcp.backend import Backend, get_backend
 from re_mcp.context import notify_resources_changed, try_get_session_id
+from re_mcp.exceptions import BackendError
 from re_mcp.transforms import ToolTransform, run_with_heartbeat
 from re_mcp.worker_provider import (
     WorkerPoolProvider,
@@ -149,6 +150,7 @@ class ProxyMCP(FastMCP):
                     )
                 ),
             ] = False,
+            ctx: Context | None = None,
         ) -> dict:
             """Close a database and stop its worker process.
 
@@ -156,12 +158,31 @@ class ProxyMCP(FastMCP):
             first unless save=false. When another session still uses the database,
             only this session detaches and the worker keeps running.
 
-            Returns {status: "closed" | "detached", database, saved}.
+            Returns {status: "closed" | "detached", database, saved}. If saving
+            fails nothing is closed: the error says why and the changes stay.
             """
             worker = pool.resolve_worker(database)
-            result = await pool.close_for_session(
-                worker, try_get_session_id(), save=save, force=force
-            )
+            session_id = try_get_session_id()
+            if not force:
+                pool.check_attached(worker, session_id)
+            if save and pool.would_terminate(worker, session_id, force=force):
+                # Save through save_database first, with progress and no deadline: a
+                # save that fails inside close_database cannot be recovered, since
+                # the worker stops right after.
+                save_task = asyncio.create_task(pool.proxy_to_worker(worker, "save_database", {}))
+                await run_with_heartbeat(save_task, ctx)
+                saved = save_task.result()
+                saved_data = parse_result(saved)
+                if saved.isError or "error" in saved_data:
+                    raise BackendError(
+                        f"{saved_data.get('error', 'Save failed')}. Nothing was closed: the "
+                        "database is still open with its changes. Fix the cause and close "
+                        'again, keep them with export_program(format="gzf"), or '
+                        "close_database(save=false) to discard them.",
+                        error_type=saved_data.get("error_type", "SaveFailed"),
+                        database=worker.database_id,
+                    )
+            result = await pool.close_for_session(worker, session_id, save=save, force=force)
             if result.get("status") != "detached":
                 await notify_resources_changed()
             return result

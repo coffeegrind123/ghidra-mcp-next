@@ -515,29 +515,35 @@ class Session:
             if save and self._program is not None and self._program.isChanged():
                 self.save()
         except Exception as exc:
+            # Keep the program open: releasing it now would discard the changes
+            # that could not be saved.
             log.exception("Error saving database %s", path)
             raise GhidraError(
-                f"Error saving database {path}: {exc}", error_type="CloseFailed"
+                f"Error saving database {path}: {exc}. It is still open with its changes.",
+                error_type="CloseFailed",
             ) from exc
-        finally:
-            try:
-                self._release_attached()
-                self._dispose_decompiler()
-                if self._program is not None:
-                    self._program.release(self._consumer)
-                if self._project is not None:
-                    self._project.close()
-            except Exception:
-                log.exception("Error releasing database %s", path)
-            self._program = None
-            self._consumer = None
-            self._project = None
-            self._project_location = None
-            self._current_path = None
-            self._flat_api = None
-
+        self._release()
         log.info("Closed database: %s (saved=%s)", path, save)
         return {"status": "closed", "path": path, "saved": save}
+
+    def _release(self) -> None:
+        """Release the program, project and decompiler; discards unsaved changes."""
+        path = self._current_path
+        try:
+            self._release_attached()
+            self._dispose_decompiler()
+            if self._program is not None:
+                self._program.release(self._consumer)
+            if self._project is not None:
+                self._project.close()
+        except Exception:
+            log.exception("Error releasing database %s", path)
+        self._program = None
+        self._consumer = None
+        self._project = None
+        self._project_location = None
+        self._current_path = None
+        self._flat_api = None
 
     def require_open(self, fn):
         """Decorator that raises :class:`GhidraError` if no database is open."""
