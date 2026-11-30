@@ -24,7 +24,8 @@ import json
 import logging
 import os
 import signal
-from collections.abc import AsyncIterator
+import sys
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Annotated
 
@@ -116,9 +117,10 @@ class ProxyMCP(FastMCP):
 
     @staticmethod
     @asynccontextmanager
-    async def _lifespan_signal_handlers(_app: FastMCP) -> AsyncIterator[None]:
+    async def _lifespan_signal_handlers(app: FastMCP) -> AsyncIterator[None]:
         loop = asyncio.get_running_loop()
-        _install_signal_handlers(loop)
+        pool = getattr(app, "worker_pool", None)
+        _install_signal_handlers(loop, pool.shutdown_all if pool is not None else None)
         try:
             yield
         finally:
@@ -317,12 +319,52 @@ class ProxyMCP(FastMCP):
             return render_api_stub(await transform.get_tool_catalog(ctx), header)
 
 
-def _install_signal_handlers(loop: asyncio.AbstractEventLoop) -> None:
-    """Register signal handlers on the running event loop."""
+# shutdown_all's own deadline is 30 s; this bounds the whole signal shutdown.
+_SIGNAL_SHUTDOWN_DEADLINE_S = 60
+
+
+def _exit_now(code: int) -> None:
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(Exception):
+            stream.flush()
+    os._exit(code)
+
+
+async def _shutdown_then_exit(shutdown: Callable[[], Awaitable[None]], code: int) -> None:
+    try:
+        await asyncio.wait_for(shutdown(), _SIGNAL_SHUTDOWN_DEADLINE_S)
+    except Exception:
+        log.exception("Shutdown after signal did not complete")
+    finally:
+        _exit_now(code)
+
+
+def _install_signal_handlers(
+    loop: asyncio.AbstractEventLoop, shutdown: Callable[[], Awaitable[None]] | None = None
+) -> None:
+    """Register signal handlers on the running event loop.
+
+    The first signal closes every worker (saving its database) and then exits.
+    ``loop.stop()`` used to end the loop at once: asyncio.run then cancelled all
+    tasks together, the worker clients went before shutdown_all could use them,
+    and Ctrl-C lost unsaved edits; and with stdin still open the process never
+    exited, since the stdio reader is a thread blocked in read() that nothing can
+    cancel (both measured with a real process group on 12.2). So the shutdown runs
+    here, directly, and the process leaves with os._exit as the worker does. A
+    second signal exits at once.
+    """
+    received: list[str] = []
 
     def _handler(sig: signal.Signals) -> None:
-        log.info("Received %s; initiating shutdown", sig.name)
-        loop.stop()
+        received.append(sig.name)
+        code = 128 + int(sig)
+        if len(received) == 1 and shutdown is not None:
+            log.info("Received %s; closing and saving open databases, then exiting", sig.name)
+            loop.create_task(_shutdown_then_exit(shutdown, code))
+            return
+        log.info("Received %s again; exiting now", sig.name)
+        _exit_now(code)
 
     for sig_name in _HANDLED_SIGNALS:
         sig = getattr(signal, sig_name, None)
