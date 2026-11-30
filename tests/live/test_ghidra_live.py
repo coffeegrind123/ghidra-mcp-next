@@ -466,6 +466,41 @@ return {
 """
 
 
+# Auto Create Structure on the first parameter whose accesses give two or more
+# fields; inferring again extends the same structure instead of adding one.
+INFER_STRUCTURE = """
+first = None
+attempt = 0
+for func in program.getFunctionManager().getFunctions(True):
+    if func.isThunk() or func.isExternal():
+        continue
+    entry = hex(func.getEntryPoint().getOffset())
+    for var in tools.list_decompiler_variables(function_address=entry)["variables"]:
+        if not var["is_param"]:
+            continue
+        attempt += 1
+        try:
+            got = tools.infer_structure(
+                function_address=entry, variable_name=var["name"], name=f"Probe{attempt}"
+            )
+        except Exception:
+            continue
+        if len(got["members"]) >= 2 and not got["extended"] and got["retyped"]:
+            first = (entry, var["name"], got, f"Probe{attempt}")
+            break
+    if first:
+        break
+entry, name, got, probe = first
+dtm = program.getDataTypeManager()
+before = dtm.getDataTypeCount(True)
+again = tools.infer_structure(function_address=entry, variable_name=name)
+after = [v["type"] for v in tools.list_decompiler_variables(function_address=entry)["variables"]
+         if v["name"] == name]
+return {"first": got, "again": again, "added_types": dtm.getDataTypeCount(True) - before,
+        "var_type": after[0] if after else None, "probe": probe}
+"""
+
+
 # C type strings every type-taking tool accepts: arrays, stdint names, Ghidra's
 # own spellings and category paths, besides the built-in names.
 TYPE_STRINGS = """
@@ -586,6 +621,9 @@ async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
         database=rec.database,
         read_only=True,
         code=DELETE_USED_TYPE.replace("START", repr(second["start"])),
+    )
+    out["infer_structure"] = await rec(
+        "execute", database=rec.database, read_only=True, timeout_s=300, code=INFER_STRUCTURE
     )
     out["type_strings"] = await rec(
         "execute", database=rec.database, read_only=True, code=TYPE_STRINGS
@@ -1124,6 +1162,13 @@ def test_list_filters(run):
     assert deleted["enum_refused"]["uses"] == ["typedef ProbeAlias"]
     assert deleted["alias"]["status"] == "deleted"
     assert deleted["enum_after_alias"]["status"] == "deleted"
+    inferred = x["infer_structure"]["result"]
+    first, again = inferred["first"], inferred["again"]
+    assert not first["extended"] and len(first["members"]) >= 2, first
+    assert first["structure"].endswith("/" + inferred["probe"]), inferred
+    assert inferred["var_type"] == inferred["probe"] + " *", inferred
+    assert again["extended"] and again["structure"] == first["structure"], again
+    assert inferred["added_types"] == 0, inferred
     types = x["type_strings"]["result"]
     assert types["char[16]"] == ["char[16]", 16], types
     # Pointers take the program's pointer size (8 on the x86-64 sample), not 4.
