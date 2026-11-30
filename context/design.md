@@ -327,6 +327,20 @@ fails, leaving the database open with its changes; the worker keeps a program wh
 save failed; `_shutdown_worker` reads the result, returns `saved`/`error` and logs
 failures at ERROR (shutdown and disconnect have no caller to tell).
 
+## Supervisor signals
+
+Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a
+terminal; workers run in their own session and get nothing): the handler called
+`loop.stop()`, asyncio then cancelled every task together, the worker clients closed
+before the lifespan's shutdown_all ("Client is not connected"), the edit was lost, and
+the process never exited (the stdio reader is an anyio thread blocked in read(), and
+the main task waits for it). Cancelling the main task instead saved the edit only
+incidentally (the worker saves on stdin EOF) and still hung. Now the first signal runs
+shutdown_all directly (close_database with save on every worker, 60 s bound) and exits
+with `os._exit(128 + signal)`, as the worker does; a second signal exits at once. The
+daemon passes `lifespan=None` and keeps uvicorn's handling.
+tests/live/test_supervisor_signals_live.py covers SIGINT and SIGTERM.
+
 ## Scripts
 
 `run_ghidra_script(path, args)` runs any GhidraScript (Java or Python) on the open
