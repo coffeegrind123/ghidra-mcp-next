@@ -22,8 +22,32 @@ from re_mcp.helpers import (
     format_address,
     paginate,
     paginate_iter,
+    parse_address,
 )
 from re_mcp_ghidra.exceptions import GhidraError
+
+# ---------------------------------------------------------------------------
+# parse_address
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("0x104330", 0x104330),
+        ("4198400", 4198400),
+        ("4010a0", 0x4010A0),
+        ("0", 0),
+        # Ghidra prints addresses zero-padded without 0x (str(Address), the
+        # listing): nobody writes a decimal with leading zeros, so it is hex.
+        ("00104330", 0x104330),
+        ("0000000000104330", 0x104330),
+        ("01", 1),
+    ],
+)
+def test_parse_address(text, expected):
+    assert parse_address(text) == expected
+
 
 # ---------------------------------------------------------------------------
 # format_address

@@ -46,7 +46,8 @@ search_tools("struct|enum") and called through call, batch or execute. \
 get_schema(tools=[...]) gives parameters. ghidra://api/tools.pyi has every tool \
 as a typed Python signature with its documentation.
 
-Addresses: "0x401000", "401000", decimal, or a symbol name ("main"). \
+Addresses: "0x401000", zero-padded "00401000" (hex, as Ghidra prints them), \
+digits without a leading 0 are decimal ("4198400"), or a symbol name ("main"). \
 Paginated results have items, total, offset, limit, has_more.
 
 Names: analysis-created names (FUN_, DAT_, LAB_) are SourceType.DEFAULT; \
