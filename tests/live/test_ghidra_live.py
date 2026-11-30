@@ -630,6 +630,11 @@ async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
     out["names_local"] = await rec.tool("list_names", include_external=False, limit=500)
     out["names_ext"] = await rec.tool("list_names", filter_pattern="^__libc_start_main$")
     out["names_funcs"] = await rec.tool("list_names", symbol_type="function", limit=50)
+    out["data_ptrs"] = await rec.tool(
+        "list_defined_data", type_pattern="pointer", block=".got", limit=500
+    )
+    out["data_all"] = await rec.tool("list_defined_data", limit=1)
+    out["data_bad_block"] = await rec.tool("list_defined_data", block=".nosuch")
     out["delete_used"] = await rec(
         "execute",
         database=rec.database,
@@ -1164,7 +1169,7 @@ def test_analysis_tools(run):
 def test_list_filters(run):
     x = run["lists"]
     for key, value in x.items():
-        if key != "import_missing":
+        if key not in ("import_missing", "data_bad_block"):
             assert value.get("is_error") is not True, (key, value)
     assert x["names_default"]["items"]
     assert {i["source"] for i in x["names_default"]["items"]} == {"default"}
@@ -1173,6 +1178,10 @@ def test_list_filters(run):
     # The import, plus any local symbol of the same name (an ELF GOT label).
     assert "EXTERNAL" in [i["address"][:8] for i in x["names_ext"]["items"]]
     assert {i["type"] for i in x["names_funcs"]["items"]} == {"Function"}
+    ptrs = x["data_ptrs"]
+    assert ptrs["items"] and all("pointer" in i["type"].lower() for i in ptrs["items"]), ptrs
+    assert ptrs["total"] < x["data_all"]["total"]
+    assert x["data_bad_block"]["error_type"] == "NotFound"
     deleted = x["delete_used"]["result"]
     assert deleted["refused"]["error_type"] == "TypeInUse"
     assert deleted["refused"]["total"] == 1
