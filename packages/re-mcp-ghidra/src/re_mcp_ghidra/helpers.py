@@ -17,6 +17,7 @@ from re_mcp.helpers import (
     ANNO_MUTATE,
     ANNO_MUTATE_NON_IDEMPOTENT,
     ANNO_READ_ONLY,
+    HEX_RE,
     Address,
     FilterPattern,
     HexBytes,
@@ -89,14 +90,17 @@ def resolve_address_value(addr: str | int) -> int:
     if not addr_str:
         raise GhidraError("Empty address", error_type="InvalidAddress")
 
-    # Try numeric parsing first
+    program = session.program
+    if _hex_looking_word(addr_str) and program is not None:
+        symbol = _lookup_symbol(addr_str)
+        if symbol is not None:
+            return symbol.getAddress().getOffset()
+
     try:
         return parse_address(addr_str)
     except ValueError:
         pass
 
-    # Try as symbol name via Ghidra
-    program = session.program
     if program is None:
         raise GhidraError("No database is open", error_type="NoDatabase")
 
@@ -166,12 +170,26 @@ def resolve_address(addr: str | int):
         if text and session.program is not None:
             try:
                 parse_address(text)
+                numeric = not _hex_looking_word(text)
             except ValueError:
+                numeric = False
+            if not numeric:
                 symbol = _lookup_symbol(text)
                 if symbol is not None:
                     return symbol.getAddress()
     offset = resolve_address_value(addr)
     return to_ghidra_address(offset)
+
+
+def _hex_looking_word(text: str) -> bool:
+    """Bare hex with a letter ("dead", "cafe12"): also a valid symbol name.
+
+    Such a string names a symbol when one exists; the number is the fallback,
+    and "0x" forces it.
+    """
+    return (
+        not text.lower().startswith("0x") and not text.isdigit() and HEX_RE.match(text) is not None
+    )
 
 
 def _lookup_symbol(name: str):

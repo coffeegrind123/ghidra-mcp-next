@@ -47,7 +47,8 @@ get_schema(tools=[...]) gives parameters. ghidra://api/tools.pyi has every tool 
 as a typed Python signature with its documentation.
 
 Addresses: "0x401000", zero-padded "00401000" (hex, as Ghidra prints them), \
-digits without a leading 0 are decimal ("4198400"), or a symbol name ("main"). \
+digits without a leading 0 are decimal ("4198400"), or a symbol name ("main"; \
+a name spelled like hex, "dead", wins over the number unless written "0xdead"). \
 Paginated results have items, total, offset, limit, has_more.
 
 Names: analysis-created names (FUN_, DAT_, LAB_) are SourceType.DEFAULT; \

@@ -463,6 +463,22 @@ return {
 """
 
 
+# Names spelled like hex ("dead", "cafe12") must resolve to the symbol, not
+# to the number; "0x" still forces the number.
+HEX_LOOKING_NAME = """
+from ghidra.program.model.symbol import SourceType
+func = program.getFunctionManager().getFunctionContaining(toAddr(START))
+func.setName("dead", SourceType.USER_DEFINED)
+by_name = tools.get_function(address="dead")["start"]
+try:
+    forced = tools.get_function(address="0xdead")["start"]
+except Exception as exc:
+    forced = type(exc).__name__
+return {"entry": hex(func.getEntryPoint().getOffset()), "by_name": by_name, "forced": forced,
+        "xrefs": tools.get_xrefs_to(address="dead")["total"]}
+"""
+
+
 async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
     out: dict[str, Any] = {}
     out["names_default"] = await rec.tool("list_names", source="default", limit=50)
@@ -470,6 +486,12 @@ async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
     out["names_local"] = await rec.tool("list_names", include_external=False, limit=500)
     out["names_ext"] = await rec.tool("list_names", filter_pattern="^__libc_start_main$")
     out["names_funcs"] = await rec.tool("list_names", symbol_type="function", limit=50)
+    out["hex_name"] = await rec(
+        "execute",
+        database=rec.database,
+        read_only=True,
+        code=HEX_LOOKING_NAME.replace("START", repr(second["start"])),
+    )
     out["names_spaced"] = await rec(
         "execute",
         database=rec.database,
@@ -968,6 +990,9 @@ def test_list_filters(run):
     # The import, plus any local symbol of the same name (an ELF GOT label).
     assert "EXTERNAL" in [i["address"][:8] for i in x["names_ext"]["items"]]
     assert {i["type"] for i in x["names_funcs"]["items"]} == {"Function"}
+    hex_name = x["hex_name"]["result"]
+    assert int(hex_name["by_name"], 16) == int(hex_name["entry"], 16)
+    assert hex_name["forced"] != hex_name["by_name"]
     spaced = x["names_spaced"]["result"]
     assert spaced["name"] == "List_Case_Label"
     assert [i["name"] for i in spaced["spaced"]] == ["List_Case_Label"]
