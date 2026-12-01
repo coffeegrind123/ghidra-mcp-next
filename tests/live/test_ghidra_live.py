@@ -832,6 +832,14 @@ program.getDataTypeManager().addDataType(s, DataTypeConflictHandler.REPLACE_HAND
 return 1
 """
 
+# The shared decompiler must see a Prototype Evaluation change made through
+# set_program_option (it reads the program's options once, at start).
+DECOMPILER_EVAL_MODEL = """
+from re_mcp_ghidra.session import session
+tools.decompile_function(address=START)
+return str(session.decompiler()._iface.getOptions().getProtoEvalModel())
+"""
+
 
 async def _struct_data_option_cases(rec: Recorder, db: str, first: dict) -> dict[str, Any]:
     out: dict[str, Any] = {}
@@ -868,6 +876,33 @@ async def _struct_data_option_cases(rec: Recorder, db: str, first: dict) -> dict
     plain = next((i for i in out["hot"]["items"] if i["field_refs"] == 0), out["hot"]["items"][0])
     out["hot_plain"] = plain
     out["hot_plain_xrefs"] = await rec.tool("get_xrefs_to", address=plain["address"], limit=500)
+
+    out["groups"] = await rec.tool("get_program_options")
+    out["decompiler_opts"] = await rec.tool("get_program_options", group="Decompiler")
+    out["disasm_opts"] = await rec.tool("get_program_options", group="Disassembler")
+    flag = next(o for o in out["disasm_opts"]["items"] if o["type"] == "BOOLEAN_TYPE")
+    out["flag"] = flag
+    out["flag_set"] = await rec.tool(
+        "set_program_option", group="Disassembler", name=flag["name"], value=not flag["value"]
+    )
+    out["flag_after"] = await rec.tool("get_program_options", group="Disassembler")
+    out["unknown_option"] = await rec.tool(
+        "set_program_option", group="Disassembler", name="No Such Option", value=True
+    )
+    out["unknown_group"] = await rec.tool("get_program_options", group="No Such Group")
+    out["bad_model"] = await rec.tool(
+        "set_program_option", group="Decompiler", name="Prototype Evaluation", value="__nope"
+    )
+    model = next(o for o in out["decompiler_opts"]["items"] if o["name"] == "Prototype Evaluation")
+    other = next((c for c in model["choices"] if c != model["value"]), None)
+    out["model_other"] = other
+    code = DECOMPILER_EVAL_MODEL.replace("START", repr(first["start"]))
+    out["model_before"] = await rec("execute", database=db, read_only=True, code=code)
+    if other is not None:
+        out["model_set"] = await rec.tool(
+            "set_program_option", group="Decompiler", name="Prototype Evaluation", value=other
+        )
+        out["model_after"] = await rec("execute", database=db, read_only=True, code=code)
     return out
 
 
@@ -1877,3 +1912,34 @@ def test_list_data_by_xrefs(run):
     plain = sdo["hot_plain"]
     if plain["field_refs"] == 0:
         assert sdo["hot_plain_xrefs"]["total"] == plain["refs"]
+
+
+def test_program_options(run):
+    sdo = run["sdo"]
+    groups = sdo["groups"]
+    assert groups["is_error"] is False, groups
+    names = {g["group"] for g in groups["groups"]}
+    assert {"Decompiler", "Disassembler", "Program Information", "Analyzers"} <= names
+    model = next(o for o in sdo["decompiler_opts"]["items"] if o["name"] == "Prototype Evaluation")
+    assert model["value"] in model["choices"]
+    flag = sdo["flag"]
+    changed = sdo["flag_set"]
+    assert changed["is_error"] is False, changed
+    assert (changed["old"], changed["new"]) == (flag["value"], not flag["value"])
+    after = next(o for o in sdo["flag_after"]["items"] if o["name"] == flag["name"])
+    assert after["value"] is (not flag["value"])
+    assert sdo["unknown_option"]["error_type"] == "NotFound", sdo["unknown_option"]
+    assert sdo["unknown_group"]["error_type"] == "NotFound", sdo["unknown_group"]
+    bad = sdo["bad_model"]
+    assert bad["error_type"] == "InvalidArgument", bad
+    assert model["value"] in bad["error"]
+
+
+def test_decompiler_follows_prototype_evaluation(run):
+    sdo = run["sdo"]
+    model = next(o for o in sdo["decompiler_opts"]["items"] if o["name"] == "Prototype Evaluation")
+    assert sdo["model_before"]["result"] == model["value"], sdo["model_before"]
+    if sdo["model_other"] is None:
+        pytest.skip("this language has one calling convention")
+    assert sdo["model_set"]["is_error"] is False, sdo["model_set"]
+    assert sdo["model_after"]["result"] == sdo["model_other"], sdo["model_after"]

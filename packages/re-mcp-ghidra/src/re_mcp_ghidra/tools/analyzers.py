@@ -2,11 +2,13 @@
 #
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Auto-analysis analyzers: list them, turn them on or off, set their options.
+"""Auto-analysis analyzers and the program's other options.
 
 Analyzer settings live in the program's "Analyzers" options, so changes are
 saved with the database. Options are named "<analyzer>" (enabled flag) and
-"<analyzer>.<option>" (its settings).
+"<analyzer>.<option>" (its settings). get_program_options / set_program_option
+reach every option group (Decompiler, Disassembler, Program Information, ...);
+idea from bethington/ghidra-mcp's get_program_options, implemented from Ghidra's API.
 """
 
 from __future__ import annotations
@@ -17,7 +19,15 @@ from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
 from re_mcp_ghidra.exceptions import GhidraError
-from re_mcp_ghidra.helpers import ANNO_MUTATE, ANNO_READ_ONLY, FilterPattern, compile_filter
+from re_mcp_ghidra.helpers import (
+    ANNO_MUTATE,
+    ANNO_READ_ONLY,
+    FilterPattern,
+    Limit,
+    Offset,
+    compile_filter,
+    paginate,
+)
 from re_mcp_ghidra.session import session
 
 
@@ -42,6 +52,22 @@ class AnalyzerInfo(BaseModel):
         default_factory=list,
         description="Measured problems with running this analyzer on this program.",
     )
+
+
+class ProgramOption(BaseModel):
+    name: str = Field(description="Option name, as set_program_option takes it.")
+    type: str = Field(description="Ghidra option type, e.g. BOOLEAN_TYPE, STRING_TYPE.")
+    value: Any = Field(description="Current value.")
+    default: Any = Field(description="Default value.")
+    description: str = Field(description="What the option does.")
+    choices: list[str] = Field(
+        default_factory=list, description="Accepted values, when the option has a fixed set."
+    )
+
+
+class OptionGroup(BaseModel):
+    group: str = Field(description="Group name, as get_program_options takes it.")
+    count: int = Field(description="Options in the group.")
 
 
 class AnalyzerList(BaseModel):
@@ -80,6 +106,11 @@ def _plain(value: Any, kind: str) -> Any:
         return float(value)
     return str(value)
 
+
+# The decompiler's calling-convention model for functions without one; a string
+# option whose accepted values are the compiler spec's calling conventions.
+DECOMPILER_GROUP = "Decompiler"
+EVAL_MODEL = "Prototype Evaluation"
 
 PARAM_ID = "Decompiler Parameter ID"
 
@@ -152,6 +183,54 @@ def analyzer_names() -> list[str]:
         if "." not in opt and mgr.getAnalyzer(opt) is not None:
             names.append(opt)
     return sorted(names)
+
+
+def _register_lazy_options(program) -> None:
+    """Make the Disassembler group visible.
+
+    Its three options are not registered: the disassembler reads them with a
+    default, which adds them in memory only, so after later edits the group drops
+    out of getOptionsNames() (measured on 12.2). Ghidra's own accessors read them
+    the same way and bring the group back.
+    """
+    from ghidra.program.disassemble import Disassembler  # noqa: PLC0415
+
+    Disassembler.isMarkBadDisassemblyOptionEnabled(program)
+    Disassembler.isMarkUnimplementedPcodeOptionEnabled(program)
+    Disassembler.isRestrictToExecuteMemory(program)
+
+
+def _option_group(group: str):
+    _register_lazy_options(session.program)
+    names = sorted(str(n) for n in session.program.getOptionsNames())
+    if group not in names:
+        raise GhidraError(
+            f"No option group {group!r} (has: {', '.join(names)}).", error_type="NotFound"
+        )
+    return session.program.getOptions(group)
+
+
+def _choices(group: str, name: str, opts) -> list[str]:
+    if group == DECOMPILER_GROUP and name == EVAL_MODEL:
+        spec = session.program.getCompilerSpec()
+        return [str(m.getName()) for m in spec.getCallingConventions()]
+    if str(opts.getType(name)) == "ENUM_TYPE":
+        current = opts.getObject(name, None)
+        if current is not None:
+            return [str(c.name()) for c in current.getDeclaringClass().getEnumConstants()]
+    return []
+
+
+def _program_option(group: str, name: str, opts) -> ProgramOption:
+    kind = str(opts.getType(name))
+    return ProgramOption(
+        name=name,
+        type=kind,
+        value=_plain(opts.getObject(name, None), kind),
+        default=_plain(opts.getDefaultValue(name), kind),
+        description=str(opts.getDescription(name) or ""),
+        choices=_choices(group, name, opts),
+    )
 
 
 def _set_option(opts, full: str, value: Any) -> None:
@@ -242,3 +321,93 @@ def register(mcp: FastMCP) -> None:
             _set_option(opts, f"{name}.{key}", value)
         manager().initializeOptions()
         return analyzer_info(name)
+
+    @mcp.tool(annotations=ANNO_READ_ONLY, tags={"analysis"})
+    @session.require_open
+    def get_program_options(
+        group: Annotated[
+            str,
+            Field(
+                description=(
+                    'Option group to list; empty lists only the groups. Example: "Decompiler"'
+                )
+            ),
+        ] = "",
+        filter_pattern: FilterPattern = "",
+        offset: Offset = 0,
+        limit: Limit = 100,
+    ) -> dict:
+        """List the program's option groups, or the options of one group.
+
+        Use to read settings stored in the program: the decompiler's Prototype
+        Evaluation model, disassembler flags, Program Information (compiler,
+        executable hashes, creation details). For analyzers list_analyzers is the
+        better view. Returns {groups: [{group, count}]} and, for a group, a page
+        (items, total, offset, limit, has_more) of {name, type, value, default,
+        description, choices}.
+        """
+        program = session.program
+        _register_lazy_options(program)
+        groups = [
+            OptionGroup(group=str(g), count=len(program.getOptions(g).getOptionNames()))
+            for g in sorted(str(n) for n in program.getOptionsNames())
+        ]
+        out: dict[str, Any] = {"groups": [g.model_dump() for g in groups]}
+        if not group:
+            return out
+        opts = _option_group(group)
+        filt = compile_filter(filter_pattern)
+        names = sorted(str(n) for n in opts.getOptionNames())
+        items = [
+            _program_option(group, n, opts).model_dump()
+            for n in names
+            if not filt or filt.search(n)
+        ]
+        return {**out, **paginate(items, offset, limit)}
+
+    @mcp.tool(annotations=ANNO_MUTATE, tags={"analysis"})
+    @session.require_open
+    def set_program_option(
+        group: Annotated[
+            str, Field(description='Option group from get_program_options. Example: "Decompiler"')
+        ],
+        name: Annotated[
+            str,
+            Field(description='Option name within the group. Example: "Prototype Evaluation"'),
+        ],
+        value: Annotated[
+            bool | int | float | str,
+            Field(
+                description=(
+                    "New value, of the option's type; an enum or choice option takes the "
+                    'name of one of its choices. Example: "__stdcall"'
+                )
+            ),
+        ],
+    ) -> dict:
+        """Change one option stored in the program; saved with the database.
+
+        Use for settings no other tool covers, such as the decompiler's Prototype
+        Evaluation model (the calling convention assumed for functions without one,
+        used by decompile_function from the next call). For analyzers use
+        configure_analyzer. Fails with NotFound for an unknown group or option and
+        InvalidArgument for a value outside its choices. Returns {group, name, old,
+        new}.
+        """
+        opts = _option_group(group)
+        names = {str(n) for n in opts.getOptionNames()}
+        if name not in names:
+            raise GhidraError(
+                f"Group {group!r} has no option {name!r}. get_program_options lists them.",
+                error_type="NotFound",
+            )
+        before = _program_option(group, name, opts)
+        if before.choices and str(value) not in before.choices:
+            raise GhidraError(
+                f"{group}.{name} takes one of {', '.join(before.choices)}; "
+                f"got {value!r} (now {before.value!r}).",
+                error_type="InvalidArgument",
+            )
+        _set_option(opts, name, value)
+        after = _program_option(group, name, opts)
+        return {"group": group, "name": name, "old": before.value, "new": after.value}

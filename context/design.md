@@ -333,6 +333,25 @@ add and edit, comment; inside an open transaction too; a rollback moves it on), 
 decompile does not. A repeat of a large /bin/ls function cost 0.2-2 s each time; a hit
 is free. Failed or timed-out results are not cached.
 
+## Program options
+
+get_program_options / set_program_option read and write any option group stored in the
+program. Measured on 12.2 (Disassembler accessors checked on 12.0.3 too):
+
+- The Disassembler group's three options are not registered. The disassembler reads
+  them with a default (`Disassembler.isMarkBadDisassemblyOptionEnabled` and two
+  siblings), which adds them in memory as "Unregistered Option". Right after analysis
+  the group is listed; after a few edits it is gone from `getOptionsNames()` and a set
+  by name found nothing. Both tools call those three accessors first.
+- Prototype Evaluation is a STRING option whose accepted values are the compiler spec's
+  calling conventions. Ghidra takes any string, so set_program_option refuses a value
+  outside them.
+- An option write bumps the modification number. The shared decompiler kept the
+  options it started with (`getProtoEvalModel()` stayed `__stdcall` after a set to
+  `MSABI`). `_SharedDecompiler` now compares the program's Decompiler option values on
+  each revision change and calls `setOptions`, which re-sends them to the running
+  process.
+
 ## Closing with unsaved changes
 
 Reproduced on 12.2: rename, delete the project's `.rep`, close_database returned

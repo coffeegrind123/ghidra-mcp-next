@@ -47,10 +47,16 @@ class _SharedDecompiler:
     12.2), so a hit is always the decompile of the program as it is now. A repeat
     of a large function cost 0.2-2 s each time before (/bin/ls). Failed and
     timed-out results are not kept.
+
+    The process keeps the options it started with, so when the program's
+    Decompiler options change (set_program_option; that bumps the modification
+    number too) they are read again and sent to it.
     """
 
-    def __init__(self, iface) -> None:
+    def __init__(self, iface, options_factory) -> None:
         self._iface = iface
+        self._options_factory = options_factory
+        self._options_key = _decompiler_options_key(iface.getProgram())
         self._cache: OrderedDict[str, object] = OrderedDict()
         self._revision = -1
 
@@ -59,6 +65,10 @@ class _SharedDecompiler:
         if revision != self._revision:
             self._cache.clear()
             self._revision = revision
+            key = _decompiler_options_key(func.getProgram())
+            if key != self._options_key:
+                self._iface.setOptions(self._options_factory())
+                self._options_key = key
         key = str(func.getEntryPoint())
         hit = self._cache.get(key)
         if hit is not None:
@@ -83,6 +93,14 @@ class _SharedDecompiler:
 
     def __getattr__(self, name: str):
         return getattr(self._iface, name)
+
+
+def _decompiler_options_key(program) -> tuple:
+    """The program's Decompiler option values, to notice a change."""
+    from ghidra.program.database import ProgramCompilerSpec  # noqa: PLC0415
+
+    opts = program.getOptions(ProgramCompilerSpec.DECOMPILER_PROPERTY_LIST_NAME)
+    return tuple(sorted((str(n), str(opts.getObject(n, None))) for n in opts.getOptionNames()))
 
 
 def _file_sha256(path: str) -> str:
@@ -395,7 +413,7 @@ class Session:
         no-ops; it is disposed when the program closes or is re-opened.
         """
         if self._decompiler is None:
-            self._decompiler = _SharedDecompiler(self.new_decompiler())
+            self._decompiler = _SharedDecompiler(self.new_decompiler(), self._decompile_options)
         return self._decompiler
 
     def new_decompiler(self):
@@ -404,13 +422,10 @@ class Session:
         The caller owns it and must dispose() it. For work that needs its own
         decompiler process, such as one per thread in a parallel decompile.
         """
-        from ghidra.app.decompiler import DecompileOptions, DecompInterface  # noqa: PLC0415
+        from ghidra.app.decompiler import DecompInterface  # noqa: PLC0415
 
-        options = DecompileOptions()
-        options.grabFromProgram(self._program)
-        options.setMaxPayloadMBytes(DECOMPILER_MAX_PAYLOAD_MB)
         iface = DecompInterface()
-        iface.setOptions(options)
+        iface.setOptions(self._decompile_options())
         if not iface.openProgram(self._program):
             message = iface.getLastMessage()
             iface.dispose()
@@ -418,6 +433,14 @@ class Session:
                 f"Decompiler failed to start: {message}", error_type="DecompilationFailed"
             )
         return iface
+
+    def _decompile_options(self):
+        from ghidra.app.decompiler import DecompileOptions  # noqa: PLC0415
+
+        options = DecompileOptions()
+        options.grabFromProgram(self._program)
+        options.setMaxPayloadMBytes(DECOMPILER_MAX_PAYLOAD_MB)
+        return options
 
     def _dispose_decompiler(self) -> None:
         if self._decompiler is not None:

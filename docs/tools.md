@@ -21,6 +21,7 @@ signature and documentation.
 | `get_cfg_edges` |  | Get CFG edges as (source, target) pairs (compact, for graph visualization). |
 | `get_function_metrics` |  | Measure functions: size, blocks, complexity, loops, calls, callers, strings. |
 | `get_processor_info` |  | Describe the program's processor: language ID, pointer size, endianness, registers. |
+| `get_program_options` |  | List the program's option groups, or the options of one group. |
 | `get_register_name` |  | Map a register-space offset and size to the register's name. |
 | `get_switch_info` |  | Get switch/jump table structure at a computed jump instruction. |
 | `is_call_instruction` |  | Test whether the instruction at an address is a call (its flow type is a call). |
@@ -31,6 +32,7 @@ signature and documentation.
 | `reanalyze_range` |  | Disassemble from start_address to end_address, then rerun auto-analysis. |
 | `run_auto_analysis` |  | Run Ghidra's auto-analysis again on the open program, and wait. |
 | `score_documentation` |  | Rank functions by how much documentation they still need, worst first. |
+| `set_program_option` |  | Change one option stored in the program; saved with the database. |
 
 ## assembler
 
