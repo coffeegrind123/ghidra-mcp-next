@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: © 2026 ghidra-mcp-next contributors
+#
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Weekly: the live tests against Ghidra's newest release, so a new Ghidra that
+# breaks the server shows up before users hit it. Skipped when ci.yml already
+# tests that version (its matrix "ghidra:" lines); then add the new version there.
+
+name: Latest Ghidra
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Run even when ci.yml already tests the latest release.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.latest.outputs.run }}
+      ghidra: ${{ steps.latest.outputs.ghidra }}
+      zip: ${{ steps.latest.outputs.zip }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Find the latest release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          release="$(gh api repos/NationalSecurityAgency/ghidra/releases/latest)"
+          tag="$(jq -r .tag_name <<<"$release")"
+          ghidra="$(sed -n 's/^Ghidra_\(.*\)_build$/\1/p' <<<"$tag")"
+          zip="$(jq -r '[.assets[].name | select(test("^ghidra_.*_PUBLIC_[0-9]+\\.zip$"))][0] // empty' <<<"$release")"
+          if [ -z "$ghidra" ] || [ -z "$zip" ]; then
+            echo "::error::Unrecognised release: tag=$tag assets=$(jq -c '[.assets[].name]' <<<"$release")"
+            exit 1
+          fi
+          tested="$(sed -n 's/^ *- ghidra: "\(.*\)"$/\1/p' .github/workflows/ci.yml | tr '\n' ' ')"
+          echo "latest=$ghidra zip=$zip; ci.yml tests: $tested"
+          run=true
+          if [ "$FORCE" != "true" ] && grep -qxF "$ghidra" <<<"$(tr ' ' '\n' <<<"$tested")"; then
+            run=false
+            echo "::notice::Ghidra $ghidra is already in ci.yml's matrix; nothing new to test."
+          fi
+          {
+            echo "run=$run"
+            echo "ghidra=$ghidra"
+            echo "zip=$zip"
+          } >> "$GITHUB_OUTPUT"
+
+  live:
+    needs: resolve
+    if: needs.resolve.outputs.run == 'true'
+    uses: ./.github/workflows/live.yml
+    with:
+      ghidra: ${{ needs.resolve.outputs.ghidra }}
+      zip: ${{ needs.resolve.outputs.zip }}
