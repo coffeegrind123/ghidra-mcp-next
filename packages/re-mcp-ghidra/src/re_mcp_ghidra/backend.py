@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from pydantic import Field
 from re_mcp.backend import BackendInfo
 
-from re_mcp_ghidra import find_ghidra_dir
+from re_mcp_ghidra import find_ghidra_dir, project_paths
 from re_mcp_ghidra.exceptions import GhidraError
-from re_mcp_ghidra.server_url import GHIDRA_URL_SCHEME
+from re_mcp_ghidra.server_url import GHIDRA_URL_SCHEME, parse_server_url
 from re_mcp_ghidra.transforms import MANAGEMENT_TOOLS, PINNED_TOOLS
 
 INSTRUCTIONS = """\
@@ -335,11 +335,47 @@ class GhidraBackend:
         return path
 
     @staticmethod
+    def host_key(file_path: str, **kwargs: object) -> str | None:
+        # The project the worker will lock, keyed as session._shared_project keys it.
+        if file_path.startswith(GHIDRA_URL_SCHEME):
+            try:
+                return "server:" + parse_server_url(file_path).key
+            except GhidraError:
+                return None
+        path = os.path.realpath(os.path.expanduser(file_path))
+        if path.endswith(_PROJECT_EXT):
+            return os.path.join(os.path.dirname(path), os.path.basename(path)[: -len(_PROJECT_EXT)])
+        project_dir = os.path.realpath(os.path.join(os.path.dirname(path), _PROJECT_SUBDIR))
+        try:
+            name, _ = project_paths.project_name(os.path.basename(path), accepts=_plain_name)
+        except GhidraError:
+            return None
+        return os.path.join(project_dir, name)
+
+    @staticmethod
     def list_targets() -> dict:
         ghidra_dir = find_ghidra_dir()
         if ghidra_dir is None:
             raise GhidraError("Ghidra installation not found", error_type="NotFound")
         return _list_ghidra_targets(ghidra_dir)
+
+
+_PROJECT_EXT = ".gpr"
+_PROJECT_SUBDIR = "ghidra_projects"
+_NAME_SYMBOLS = frozenset(".-=@ _()[]~+")
+
+
+def _plain_name(name: str) -> bool:
+    """Ghidra's project-name rule (NamingUtilities) without loading Ghidra.
+
+    The supervisor never starts a JVM; a name this rejects but Ghidra accepts
+    only costs the program its shared worker, never a wrong project.
+    """
+    return (
+        bool(name)
+        and not name.startswith(".")
+        and all((c.isascii() and c.isalnum()) or c in _NAME_SYMBOLS for c in name)
+    )
 
 
 def _list_ghidra_targets(ghidra_dir: str) -> dict:

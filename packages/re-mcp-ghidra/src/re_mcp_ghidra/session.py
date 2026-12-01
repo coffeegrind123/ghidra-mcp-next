@@ -10,6 +10,7 @@ for tools that require an open database.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import inspect
@@ -111,8 +112,41 @@ def _warn_if_changed(path: str, prog, warnings: list[str]) -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# Projects shared by the sessions of one worker
+# ---------------------------------------------------------------------------
+
+# A Ghidra project is locked by the process that opens it; a second process is
+# refused ("Unable to lock project!", measured on 12.2), and a lock-free
+# DefaultProjectData is read-only. So the supervisor routes every program of a
+# project to one worker, and that worker's sessions share one Project here.
+# key (real project directory + name, or "server:<repository>") -> [project, users]
+_projects: dict[str, list] = {}
+
+
+def _shared_project(key: str, opener: Callable[[], object]):
+    """The open project for *key*, opened by *opener* on first use; counts a user."""
+    entry = _projects.get(key)
+    if entry is None:
+        entry = _projects[key] = [opener(), 0]
+    entry[1] += 1
+    return entry[0]
+
+
+def _close_project(project) -> None:
+    """Drop one user of *project*; the last one closes it."""
+    for key, entry in list(_projects.items()):
+        if entry[0] is project:
+            entry[1] -= 1
+            if entry[1] <= 0:
+                del _projects[key]
+                project.close()
+            return
+    project.close()
+
+
 class Session:
-    """Singleton managing the Ghidra program session."""
+    """One open program: its project, consumer, decompiler and per-program state."""
 
     def __init__(self):
         self._program = None
@@ -124,7 +158,19 @@ class Session:
         self._current_path: str | None = None
         self._flat_api = None
         self._attached: dict[str, Callable[[], None]] = {}
+        self._scratch: dict[str, object] = {}
         self.capabilities: dict[str, bool] = {}
+
+    def scratch(self, name: str, factory: Callable[[], object]):
+        """Per-program state kept by a tool module (caches, live objects).
+
+        Module globals are shared by every program in the worker, and caches keyed
+        by the program revision would answer for the wrong program (two programs
+        reach the same revision). Cleared when the program is released.
+        """
+        if name not in self._scratch:
+            self._scratch[name] = factory()
+        return self._scratch[name]
 
     def is_open(self) -> bool:
         return self._current_path is not None and self._program is not None
@@ -206,11 +252,11 @@ class Session:
 
         except GhidraError:
             if project is not None:
-                project.close()
+                _close_project(project)
             raise
         except Exception as exc:
             if project is not None:
-                project.close()
+                _close_project(project)
             log.exception("Failed to open database: %s", path)
             raise GhidraError(f"Failed to open database: {exc}", error_type="RuntimeError") from exc
 
@@ -242,25 +288,28 @@ class Session:
         location = project_paths.ghidra_location(os.path.dirname(gpr_path))
         name = os.path.basename(gpr_path)[: -len(_PROJECT_EXT)]
         try:
-            project = pyghidra.open_project(location, name, create=False)
+            project = _shared_project(
+                os.path.join(os.path.realpath(os.path.dirname(gpr_path)), name),
+                lambda: pyghidra.open_project(location, name, create=False),
+            )
         except Exception as exc:
             raise GhidraError(
-                f"Cannot open project {gpr_path}: {exc}. A project open in the Ghidra GUI "
-                "is locked; close it there first.",
+                f"Cannot open project {gpr_path}: {exc}. Another process has it open "
+                "(the Ghidra GUI, or another server); close it there first.",
                 error_type="ProjectLocked" if "lock" in str(exc).lower() else "OpenFailed",
             ) from exc
 
         try:
             prog, consumer = pyghidra.consume_program(project, program_path)
         except FileNotFoundError as exc:
-            project.close()
+            _close_project(project)
             raise GhidraError(
                 f"No program {program_path} in project {gpr_path}. "
                 "list_project_files shows the project's programs.",
                 error_type="NotFound",
             ) from exc
         except Exception:
-            project.close()
+            _close_project(project)
             raise
         return project, prog, consumer
 
@@ -276,17 +325,17 @@ class Session:
 
         from re_mcp_ghidra.server_projects import shared_project  # noqa: PLC0415
 
-        project = shared_project(target)
+        project = _shared_project("server:" + target.key, lambda: shared_project(target))
         try:
             prog, consumer = pyghidra.consume_program(project, target.path)
         except FileNotFoundError as exc:
-            project.close()
+            _close_project(project)
             raise GhidraError(
                 f"No program {target.path} in repository {target.repository}.",
                 error_type="NotFound",
             ) from exc
         except Exception:
-            project.close()
+            _close_project(project)
             raise
         return project, prog, consumer
 
@@ -414,6 +463,13 @@ class Session:
                 f"and program are named {binary_name!r} (program path /{binary_name})."
             )
 
+        project_key = os.path.join(os.path.realpath(project_dir), binary_name)
+        if force_new and project_key in _projects:
+            raise GhidraError(
+                "force_new deletes the project, and another database open in this server "
+                "uses it. Close the project's other databases first.",
+                error_type="ProjectInUse",
+            )
         if force_new:
             gpr = os.path.join(project_dir, binary_name + _PROJECT_EXT)
             rep = os.path.join(project_dir, binary_name + ".rep")
@@ -423,7 +479,9 @@ class Session:
                 shutil.rmtree(rep)
             log.info("force_new: removed existing project files")
 
-        project = pyghidra.open_project(location, binary_name, create=True)
+        project = _shared_project(
+            project_key, lambda: pyghidra.open_project(location, binary_name, create=True)
+        )
         try:
             program_path = "/" + binary_name
             reopened = project.getProjectData().getFile(program_path) is not None
@@ -469,7 +527,7 @@ class Session:
             if reopened:
                 _warn_if_changed(path, prog, warnings)
         except Exception:
-            project.close()
+            _close_project(project)
             raise
         return project, prog, consumer
 
@@ -535,7 +593,7 @@ class Session:
             if self._program is not None:
                 self._program.release(self._consumer)
             if self._project is not None:
-                self._project.close()
+                _close_project(self._project)
         except Exception:
             log.exception("Error releasing database %s", path)
         self._program = None
@@ -544,12 +602,66 @@ class Session:
         self._project_location = None
         self._current_path = None
         self._flat_api = None
+        self._scratch = {}
+
+
+# ---------------------------------------------------------------------------
+# One session per database
+# ---------------------------------------------------------------------------
+
+# A worker serves every program of one project, one Session each, keyed by the
+# supervisor's database id, which arrives with each request (see
+# helpers.call_ghidra). Tools run on the main thread one at a time, and the job
+# runs inside scope(key), so the module-level ``session`` resolves to the
+# request's Session. "" is the session of a request without a key.
+_sessions: dict[str, Session] = {"": Session()}
+_current: list[str] = [""]
+
+
+def current() -> Session:
+    key = _current[0]
+    found = _sessions.get(key)
+    if found is None:
+        found = _sessions[key] = Session()
+    return found
+
+
+@contextlib.contextmanager
+def scope(key: str):
+    """Make the session for *key* the current one while the block runs."""
+    previous = _current[0]
+    _current[0] = key or ""
+    try:
+        yield current()
+    finally:
+        if key and key in _sessions and not _sessions[key].is_open():
+            del _sessions[key]
+        _current[0] = previous
+
+
+def open_sessions() -> list[Session]:
+    """Every session with an open program (for shutdown)."""
+    return [s for s in _sessions.values() if s.is_open()]
+
+
+class _CurrentSession:
+    """``session``: forwards to the current request's Session.
+
+    Tools import it once and decorate with ``session.require_open`` at import
+    time, so the check must look up the session when it runs, not bind one.
+    """
+
+    __slots__ = ()
+
+    def __getattr__(self, name: str):
+        return getattr(current(), name)
+
+    def __setattr__(self, name: str, value) -> None:
+        setattr(current(), name, value)
 
     def require_open(self, fn):
-        """Decorator that raises :class:`GhidraError` if no database is open."""
-
         def _check():
-            if not self.is_open():
+            if not current().is_open():
                 raise GhidraError(
                     "No database is open. Use open_database first.",
                     error_type="NoDatabase",
@@ -574,8 +686,7 @@ class Session:
         return wrapper
 
 
-# Module-level singleton
-session = Session()
+session = _CurrentSession()
 
 
 def analysis_monitor(timeout_s: float):

@@ -106,6 +106,25 @@ Upstream's `execute` (RestrictedPython in the supervisor that can only chain
   follows the loaded Ghidra version. VT source projects and `_vt_source_info` (which
   reports the real path) use the same mapping.
 
+## Project lock: one worker per project
+
+Measured on 12.2 (2026-12-01): a Ghidra project is locked by the process that opens it.
+A second process gets `LockException: Unable to lock project!`, so with one worker per
+database two programs of one project could not be open at once (the second failed as
+`ProjectLocked`, and the message blamed the Ghidra GUI). `DefaultProjectData(locator,
+False, False)` opens without the lock but read-only: a save from it fails with
+`ReadOnlyException: File is read-only`.
+
+| Piece | How |
+|---|---|
+| Routing | `Backend.host_key(file_path, **kwargs)` names the project a database will lock: the `.gpr` without its extension, `<dir>/ghidra_projects/<name>` for a raw binary (name rule copied from NamingUtilities, no JVM), `server:<repository key>` for a Ghidra Server URL. Databases with one key share a `Host` (one process, one MCP client) in `WorkerPoolProvider`; the process stops when its last database closes. |
+| Ordering | A per-key `asyncio.Lock` is held from spawn through the worker's `open_database`, and while a host is torn down, so two opens never start two processes for one project. A failed open on a reused host leaves the host running. |
+| Request routing | Every call to a worker carries `_meta["re_mcp/database"]` (the database id). `call_ghidra` reads it and runs the job inside `session.scope(id)`; the module-level `session` forwards to the current request's `Session`. A call made on the main thread (inside `batch`/`execute`) keeps the job's session. |
+| Shared project | `session._shared_project(key, opener)` reference-counts the `Project`; the last session to close closes it. `force_new` is refused (`ProjectInUse`) while another database uses the project. |
+| Per-program state | Module globals were shared by every program in a worker, and caches keyed by the modification number answered for the wrong program (two programs reach the same revision: measured, `search_decompiled` on `/b` returned `/a`'s cached text and no hits). `Session.scratch(name, factory)` now holds them: decompiled-search cache, C++ call index, live VT sessions, operation_id replay. |
+| Analysis | One main thread per worker: a database's auto-analysis blocks the project's other databases. Their calls are refused with the analyzing database's id (`analyzing_sibling`) instead of queueing behind it. |
+| Cancel signal | `Worker._signal_cancel` sends SIGUSR1. The worker installs no handler, so SIGUSR1 terminates it (measured 2026-12-01: `kill -USR1` on a worker, gone in 3 s; JVM catches only SIGUSR2). A cancelled call does not reach that path (`context/measure/cancel/repro_worker.py`: worker answered after 2 cancels), but anything that raises a BaseException inside `dispatch()` would kill the worker and lose unsaved edits. Not sent to a shared host at all. |
+
 ## Ghidra Server
 
 Programs opened from a shared (server-backed) project support `checkout`, `checkin`,

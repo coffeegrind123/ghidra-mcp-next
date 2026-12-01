@@ -4,7 +4,8 @@
 
 """Ghidra MCP worker process.
 
-Each worker manages a single Ghidra program and exposes analysis
+Each worker serves the programs of one Ghidra project (a project is locked
+by the process that opens it), one session per database, and exposes analysis
 capabilities as MCP tools.  The supervisor spawns workers and routes
 tool calls to the correct one.
 
@@ -245,13 +246,13 @@ def main():
         # has stopped, so no job is running; an interrupted job's transaction
         # was already ended (aborted) by its own cleanup, so nothing is saved
         # half-applied.
-        from re_mcp_ghidra.session import session  # noqa: PLC0415
+        from re_mcp_ghidra.session import open_sessions  # noqa: PLC0415
 
-        if session.is_open():
-            log.info("Saving database on shutdown: %s", session.current_path)
+        for open_session in open_sessions():
+            log.info("Saving database on shutdown: %s", open_session.current_path)
             started = time.monotonic()
             try:
-                session.close(save=True)
+                open_session.close(save=True)
             except Exception:
                 log.exception("Failed to save database on shutdown")
             log.info("Shutdown save took %.2f s", time.monotonic() - started)

@@ -47,8 +47,14 @@ VTABLE_MARKERS = ("vtable", "vftable", "_ZTV", "??_7")
 RTTI_MARKERS = ("typeinfo", "_ZTI", "RTTI", "Complete_Object_Locator", "??_R4")
 SLOT_KINDS = ("function", "code_no_function", "import")
 
-_call_index: dict[int | None, list] = {}
-_call_index_revision = [-1]
+
+def _call_index() -> dict[int | None, list]:
+    """Call sites by target offset, per program (see Session.scratch)."""
+    return session.scratch("cpp.call_index", dict)
+
+
+def _call_index_revision() -> list[int]:
+    return session.scratch("cpp.call_index_revision", lambda: [-1])
 
 
 class VtableEntry(BaseModel):
@@ -401,16 +407,16 @@ def _call_offset(insn) -> int | None:
 def _indirect_calls() -> dict[int | None, list]:
     """Table offset (None: not recognised) -> indirect call addresses; cached per revision."""
     rev = int(session.program.getModificationNumber())
-    if _call_index_revision[0] == rev:
-        return _call_index
-    _call_index.clear()
-    _call_index_revision[0] = rev
+    if _call_index_revision()[0] == rev:
+        return _call_index()
+    _call_index().clear()
+    _call_index_revision()[0] = rev
     for insn in session.program.getListing().getInstructions(True):
         flow = insn.getFlowType()
         if not (flow.isCall() and flow.isComputed()):
             continue
-        _call_index.setdefault(_call_offset(insn), []).append(insn.getAddress())
-    return _call_index
+        _call_index().setdefault(_call_offset(insn), []).append(insn.getAddress())
+    return _call_index()
 
 
 def _object_type(call_addr) -> str | None:

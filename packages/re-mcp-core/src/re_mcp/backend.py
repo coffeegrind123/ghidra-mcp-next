@@ -97,6 +97,17 @@ class Backend(Protocol):
         ...
 
     @staticmethod
+    def host_key(file_path: str, **kwargs: object) -> str | None:
+        """Key of the worker process that must serve this database, or ``None``.
+
+        Databases with the same key share one worker (for Ghidra: the programs
+        of one project, which only one process can hold open). ``None`` gives
+        the database a worker of its own. Optional: a backend without it gets
+        one worker per database.
+        """
+        ...
+
+    @staticmethod
     def api_stub_header() -> str:
         """Module docstring for the ``<scheme>://api/tools.pyi`` resource."""
         ...

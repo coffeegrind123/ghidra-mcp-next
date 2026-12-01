@@ -266,7 +266,10 @@ def resolve_refs(value: Any, results: list[Any], op_index: int) -> Any:
 # Transaction, guards, replay
 # ---------------------------------------------------------------------------
 
-_operations: collections.OrderedDict[str, dict[str, Any]] = collections.OrderedDict()
+
+def _operations() -> collections.OrderedDict[str, dict[str, Any]]:
+    """operation_id results, per program (see Session.scratch)."""
+    return session.scratch("programmable.operations", collections.OrderedDict)
 
 
 def revision() -> int:
@@ -275,8 +278,8 @@ def revision() -> int:
 
 def _check_guards(if_revision: int | None, operation_id: str | None) -> dict[str, Any] | None:
     """Return a stored result for a replayed operation_id, or raise on a stale revision."""
-    if operation_id and operation_id in _operations:
-        return {**_operations[operation_id], "replayed": True}
+    if operation_id and operation_id in _operations():
+        return {**_operations()[operation_id], "replayed": True}
     if if_revision is not None and if_revision != revision():
         raise GhidraError(
             f"The program changed since revision {if_revision} (now {revision()}). "
@@ -290,9 +293,9 @@ def _check_guards(if_revision: int | None, operation_id: str | None) -> dict[str
 def _remember(operation_id: str | None, result: dict[str, Any]) -> None:
     if not operation_id:
         return
-    _operations[operation_id] = result
-    while len(_operations) > OPERATION_CACHE_SIZE:
-        _operations.popitem(last=False)
+    _operations()[operation_id] = result
+    while len(_operations()) > OPERATION_CACHE_SIZE:
+        _operations().popitem(last=False)
 
 
 @contextlib.contextmanager

@@ -11,6 +11,7 @@ tool modules can import everything from a single place.
 from __future__ import annotations
 
 import logging
+import threading
 
 from re_mcp.helpers import (
     ANNO_DESTRUCTIVE,
@@ -66,8 +67,23 @@ __all__ = [
     "write_memory",
 ]
 
-# Backend dispatch alias
-call_ghidra = dispatch_to_main
+
+async def call_ghidra(fn, *args, **kwargs):
+    """Run *fn* on the main thread with the request's database as the current session."""
+    from re_mcp.helpers import request_database  # noqa: PLC0415
+
+    from re_mcp_ghidra.session import scope  # noqa: PLC0415
+
+    if threading.current_thread() is threading.main_thread():
+        # Already inside a job (batch, execute): keep its session.
+        return fn(*args, **kwargs)
+    key = request_database()
+
+    def scoped():
+        with scope(key):
+            return fn(*args, **kwargs)
+
+    return await dispatch_to_main(scoped)
 
 
 # ---------------------------------------------------------------------------

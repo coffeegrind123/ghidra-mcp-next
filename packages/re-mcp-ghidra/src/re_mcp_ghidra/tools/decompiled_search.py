@@ -20,11 +20,18 @@ from re_mcp_ghidra.session import session
 DECOMPILE_TIMEOUT_S = 30
 MAX_SEARCH_SECONDS = 300
 
+
 # Decompiled text per function entry, valid for one program revision. Any change
 # to the program (a rename, a retype, an undo) bumps the revision and empties it.
 # None marks a function that failed, so it is not decompiled again.
-_cache: dict[int, str | None] = {}
-_cache_revision: list[int] = [-1]
+def _cache() -> dict[int, str | None]:
+    """Per program (see Session.scratch): revisions of two programs can be equal."""
+    return session.scratch("decompiled_search.cache", dict)
+
+
+def _cache_revision() -> list[int]:
+    return session.scratch("decompiled_search.revision", lambda: [-1])
+
 
 # Functions decompiled in parallel per step; the search checks max_hits and
 # max_seconds between functions, so it overruns by at most one step's decompiles
@@ -51,9 +58,9 @@ class DecompiledSearch(BaseModel):
 
 def _check_revision() -> None:
     rev = int(session.program.getModificationNumber())
-    if _cache_revision[0] != rev:
-        _cache.clear()
-        _cache_revision[0] = rev
+    if _cache_revision()[0] != rev:
+        _cache().clear()
+        _cache_revision()[0] = rev
 
 
 def _prefetch(funcs: list) -> None:
@@ -61,22 +68,22 @@ def _prefetch(funcs: list) -> None:
     from re_mcp_ghidra.parallel_decompile import decompile_many  # noqa: PLC0415
 
     _check_revision()
-    missing = [f for f in funcs if f.getEntryPoint().getOffset() not in _cache]
+    missing = [f for f in funcs if f.getEntryPoint().getOffset() not in _cache()]
     if missing:
         for entry, done in decompile_many(missing, DECOMPILE_TIMEOUT_S).items():
-            _cache[entry] = done.text
+            _cache()[entry] = done.text
 
 
 def _decompiled(func) -> str | None:
     _check_revision()
     key = func.getEntryPoint().getOffset()
-    if key not in _cache:
+    if key not in _cache():
         from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
         res = session.decompiler().decompileFunction(func, DECOMPILE_TIMEOUT_S, TaskMonitor.DUMMY)
         ok = res is not None and res.decompileCompleted()
-        _cache[key] = str(res.getDecompiledFunction().getC()) if ok else None
-    return _cache[key]
+        _cache()[key] = str(res.getDecompiledFunction().getC()) if ok else None
+    return _cache()[key]
 
 
 def register(mcp: FastMCP) -> None:
