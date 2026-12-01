@@ -11,6 +11,7 @@ from typing import Annotated
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
     ANNO_MUTATE,
@@ -247,10 +248,9 @@ def register(mcp: FastMCP) -> None:
         decompiled_code (the C text) and total_lines; with line_numbers, also lines
         [{line, address, text}] for the requested page.
         """
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
         func = resolve_function(address)
-        results = session.decompiler().decompileFunction(func, timeout_s, TaskMonitor.DUMMY)
+        results = session.decompiler().decompileFunction(func, timeout_s, job_monitor())
         if not results.decompileCompleted():
             error_msg = results.getErrorMessage() or "Decompilation failed"
             raise GhidraError(error_msg, error_type="DecompilationFailed")

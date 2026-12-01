@@ -13,6 +13,8 @@ from typing import Annotated
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra import cancel
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import ANNO_READ_ONLY, FilterPattern, compile_filter, format_address
 from re_mcp_ghidra.session import session
@@ -78,9 +80,7 @@ def _decompiled(func) -> str | None:
     _check_revision()
     key = func.getEntryPoint().getOffset()
     if key not in _cache():
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
-
-        res = session.decompiler().decompileFunction(func, DECOMPILE_TIMEOUT_S, TaskMonitor.DUMMY)
+        res = session.decompiler().decompileFunction(func, DECOMPILE_TIMEOUT_S, job_monitor())
         ok = res is not None and res.decompileCompleted()
         _cache()[key] = str(res.getDecompiledFunction().getC()) if ok else None
     return _cache()[key]
@@ -152,6 +152,7 @@ def register(mcp: FastMCP) -> None:
             candidates.append(func)
 
         for index, func in enumerate(candidates):
+            cancel.check()
             entry = func.getEntryPoint().getOffset()
             if len(hits) >= max_hits or time.monotonic() - start > max_seconds:
                 # Resume just before this function, so the next call starts with it.

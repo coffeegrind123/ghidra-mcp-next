@@ -22,6 +22,7 @@ from typing import Annotated
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import ANNO_MUTATE, Address, resolve_function
 from re_mcp_ghidra.session import session
@@ -122,7 +123,6 @@ def register(mcp: FastMCP) -> None:
         )
         from ghidra.program.model.pcode import HighFunctionDBUtil  # noqa: PLC0415
         from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
         program = session.program
         func = resolve_function(function_address)
@@ -134,7 +134,7 @@ def register(mcp: FastMCP) -> None:
         tx = program.startTransaction("Infer structure")
         commit = False
         try:
-            helper = FillOutStructureHelper(program, TaskMonitor.DUMMY)
+            helper = FillOutStructureHelper(program, job_monitor())
             struct = helper.processStructure(var, func, False, True, decomp)
             if struct is None:
                 raise GhidraError(

@@ -249,6 +249,12 @@ def _normalize_id(stem: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+# A cancel request to a worker that does not answer within this is dropped.
+_CANCEL_TIMEOUT_S = 10.0
+# Fire-and-forget cancel tasks, kept referenced until done.
+_CANCEL_TASKS: set[asyncio.Task[None]] = set()
+
+
 class WorkerState(Enum):
     STARTING = auto()
     IDLE = auto()
@@ -397,13 +403,30 @@ class Worker:
                 self._analysis_task = None
 
     def _signal_cancel(self):
-        if self.host is not None and len(self.host.databases) > 1:
-            # The process also runs other databases' calls; a signal would
-            # interrupt whichever job is running, not necessarily this one.
+        """Ask the worker to cancel this database's jobs (its _cancel tool).
+
+        Not a signal: the process may run other databases' jobs (programs of one
+        project share it), and the worker cancels only this database's. SIGUSR1
+        was used before, and with no handler in the worker it terminated it,
+        losing unsaved edits. Fire and forget: the caller is being cancelled.
+        """
+        client = self.client
+        if client is None:
             return
-        if self.pid is not None and hasattr(signal, "SIGUSR1"):
-            with contextlib.suppress(OSError):
-                os.kill(self.pid, signal.SIGUSR1)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        db_id = self.database_id
+
+        async def send() -> None:
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(_CANCEL_TIMEOUT_S):
+                    await client.call_tool_mcp("_cancel", {}, meta={DATABASE_META_KEY: db_id})
+
+        task = loop.create_task(send(), name=f"cancel-{db_id}")
+        _CANCEL_TASKS.add(task)
+        task.add_done_callback(_CANCEL_TASKS.discard)
 
     @asynccontextmanager
     async def dispatch(self):
@@ -1955,13 +1978,25 @@ class WorkerPoolProvider(Provider):
         and stopped after it. The host lock is held throughout, so no database
         of the project opens or closes meanwhile. Raises BackendError on failure.
         """
+        # Its own job id in the worker, so a cancel stops this call and nothing else.
+        meta = {DATABASE_META_KEY: f"{label}:{host_key}"}
+
+        async def call(client: Client) -> types.CallToolResult:
+            try:
+                return await client.call_tool_mcp(tool_name, arguments, meta=meta)
+            except asyncio.CancelledError:
+                with contextlib.suppress(Exception):
+                    async with asyncio.timeout(_CANCEL_TIMEOUT_S):
+                        await asyncio.shield(client.call_tool_mcp("_cancel", {}, meta=meta))
+                raise
+
         async with self._host_lock(host_key):
             live = self._hosts.get(host_key)
             if live is not None and live.client is not None:
-                result = await live.client.call_tool_mcp(tool_name, arguments)
+                result = await call(live.client)
             else:
                 async with Client(self._worker_transport(label=label)) as client:
-                    result = await client.call_tool_mcp(tool_name, arguments)
+                    result = await call(client)
         data = parse_result(result)
         require_success(result, data, f"{tool_name} failed")
         return data

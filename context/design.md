@@ -123,7 +123,7 @@ False, False)` opens without the lock but read-only: a save from it fails with
 | Shared project | `session._shared_project(key, opener)` reference-counts the `Project`; the last session to close closes it. `force_new` is refused (`ProjectInUse`) while another database uses the project. |
 | Per-program state | Module globals were shared by every program in a worker, and caches keyed by the modification number answered for the wrong program (two programs reach the same revision: measured, `search_decompiled` on `/b` returned `/a`'s cached text and no hits). `Session.scratch(name, factory)` now holds them: decompiled-search cache, C++ call index, live VT sessions, operation_id replay. |
 | Analysis | One main thread per worker: a database's auto-analysis blocks the project's other databases. Their calls are refused with the analyzing database's id (`analyzing_sibling`) instead of queueing behind it. |
-| Cancel signal | `Worker._signal_cancel` sends SIGUSR1. The worker installs no handler, so SIGUSR1 terminates it (measured 2026-12-01: `kill -USR1` on a worker, gone in 3 s; JVM catches only SIGUSR2). A cancelled call does not reach that path (`context/measure/cancel/repro_worker.py`: worker answered after 2 cancels), but anything that raises a BaseException inside `dispatch()` would kill the worker and lose unsaved edits. Not sent to a shared host at all. |
+| Cancel | No signal: `Worker._signal_cancel` calls the worker's async `_cancel` for its own database, so a job of another database in the process is never touched (see "Cancelling a call"). |
 
 ## Ghidra Server
 
@@ -371,6 +371,26 @@ matches (searched 2026-12-01).
 So we never enable it. list_analyzers / configure_analyzer report a warning on ELF
 programs, and run_auto_analysis reports it when the analyzer ran (one-shot, or enabled
 in full analysis). undo reverts a run.
+
+## Cancelling a call
+
+Measured 2026-12-01: the supervisor sent SIGUSR1 to a worker whenever a call to it ended in
+a BaseException (a client cancel cancels the supervisor's handler task, which raises
+CancelledError inside `Worker.dispatch()`). The worker had no handler, so SIGUSR1's default
+action terminated it and its unsaved edits were lost (`kill -USR1`: worker gone in 3 s).
+An earlier note here said a cancel did not reach that path; the control run of
+`tests/live/test_cancel_live.py` (cancel request disabled: the next call waited behind the
+still-running job) shows it does. The MCP client SDK sends no `notifications/cancelled`
+when its own request is cancelled, so the worker never learned of it any other way.
+
+| Piece | How |
+|---|---|
+| Supervisor | `_signal_cancel` fires `_cancel` (an async worker tool, so it runs on the MCP thread while the main thread is busy) with the database id in `_meta`. `call_on_host` does the same for import_directory, under its own job id. |
+| Worker jobs | `call_ghidra` makes each call a `cancel.Job` tagged with its database. A cancel drops the database's queued jobs (future cancelled before it starts) and cancels every monitor its running job registered; jobs of other databases are untouched. |
+| Monitors | `cancel.job_monitor()` (a cancellable TaskMonitorAdapter registered with the job) replaces `TaskMonitor.DUMMY` in decompiles, parallel decompiles, CFG and call-graph walks, byte search, hashing, Function ID, constant propagation, structure inference, export and signature apply; the analysis deadline and script time limit wrap it (`TimeoutTaskMonitor.timeoutIn(.., delegate)`, on 12.0.3 and 12.2). Saves, checkout/checkin, FlatProgramAPI and VT internals keep DUMMY. |
+| Python | `check()` at safe points (search_decompiled per function, import per file, link pass per program); the per-line trace hook of execute and Python scripts raises Cancelled only inside the user's code, never in our transaction bookkeeping. execute's `monitor` is the job monitor. |
+| Outcome | A cancelled job fails through its own error path (`error_type: Cancelled`) and its transaction rolls back. Auto-analysis keeps what it found and is not marked analyzed, as with its deadline and with Cancel in the GUI (`status: analysis_cancelled`). |
+| SIGUSR1 | Now handled: a C-level handler's wakeup fd is read by a thread that cancels the running job (Python handlers run only between bytecodes on the main thread, which is in Java during long work). A stray signal never kills a worker. |
 
 ## Library linking (import_directory)
 

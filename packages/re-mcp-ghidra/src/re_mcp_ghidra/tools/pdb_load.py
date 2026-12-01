@@ -375,7 +375,7 @@ def register(mcp: FastMCP) -> None:
                 if not state["ran"]:
                     reason = "the analysis manager never ran the load"
                 raise GhidraError(f"Ghidra could not apply {path}: {reason}", "PdbFailed")
-            if hit:
+            if hit or monitor.isCancelled():
                 mgr.cancelQueuedTasks()
             ok = True
         finally:

@@ -69,21 +69,50 @@ __all__ = [
 
 
 async def call_ghidra(fn, *args, **kwargs):
-    """Run *fn* on the main thread with the request's database as the current session."""
-    from re_mcp.helpers import request_database  # noqa: PLC0415
+    """Run *fn* on the main thread as a job of the request's database.
 
+    The job runs in that database's session (session.scope) and can be cancelled
+    by database (re_mcp_ghidra.cancel): a queued job is dropped, a running one
+    has its monitors cancelled. If the awaiting request is itself cancelled, its
+    job is cancelled too.
+    """
+    import asyncio  # noqa: PLC0415
+
+    from re_mcp.helpers import main_executor, request_database  # noqa: PLC0415
+
+    from re_mcp_ghidra import cancel  # noqa: PLC0415
     from re_mcp_ghidra.session import scope  # noqa: PLC0415
 
     if threading.current_thread() is threading.main_thread():
         # Already inside a job (batch, execute): keep its session.
         return fn(*args, **kwargs)
     key = request_database()
+    job = cancel.Job(key)
 
-    def scoped():
-        with scope(key):
-            return fn(*args, **kwargs)
+    def run():
+        cancel.started(job)
+        try:
+            cancel.check()
+            with scope(key):
+                return fn(*args, **kwargs)
+        finally:
+            cancel.finished(job)
 
-    return await dispatch_to_main(scoped)
+    executor = main_executor()
+    if executor is None:
+        return await dispatch_to_main(run)
+    future = executor.submit(run)
+    cancel.submitted(job, future)
+    try:
+        return await asyncio.wrap_future(future)
+    except asyncio.CancelledError:
+        if future.cancelled() and job.cancelled:
+            # Dropped from the queue by a cancel for this database.
+            raise GhidraError(
+                "Cancelled by the client before it started.", error_type="Cancelled"
+            ) from None
+        job.cancel()
+        raise
 
 
 # ---------------------------------------------------------------------------

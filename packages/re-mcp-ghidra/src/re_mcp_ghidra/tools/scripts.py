@@ -14,6 +14,7 @@ from typing import Annotated
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra import cancel
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import ANNO_MUTATE_NON_IDEMPOTENT, ANNO_READ_ONLY
 from re_mcp_ghidra.programmable import MAX_STDOUT_CHARS, _cap, _deadline, _transaction, revision
@@ -196,7 +197,10 @@ def register(mcp: FastMCP) -> None:
             err_writer.flush()
             return _read_capped(err_path)
 
-        monitor = TimeoutTaskMonitor.timeoutIn(timeout_s, TimeUnit.SECONDS)
+        # Times out on its own, and is cancelled with the job (a client cancel).
+        monitor = cancel.register(
+            TimeoutTaskMonitor.timeoutIn(timeout_s, TimeUnit.SECONDS, cancel.job_monitor())
+        )
         GhidraScriptUtil.acquireBundleHostReference()
         try:
             source = ResourceFile(File(path))
@@ -226,6 +230,7 @@ def register(mcp: FastMCP) -> None:
                 try:
                     with _deadline(timeout_s, filename=path):
                         instance.execute(state, controls)
+                    cancel.check()
                     if monitor.didTimeout():
                         raise TimeoutError(f"stopped after {timeout_s}s")
                     # pyghidra (Ghidra 12.0/12.1) catches a Python script's exception
@@ -238,10 +243,14 @@ def register(mcp: FastMCP) -> None:
                         raise RuntimeError(text)
                 except Exception as exc:
                     timed_out = isinstance(exc, TimeoutError) or bool(monitor.didTimeout())
+                    kind = "TimeoutError" if timed_out else "ScriptError"
+                    reason = str(exc)
+                    if cancel.cancelled():
+                        kind, reason = "Cancelled", "cancelled by the client"
                     raise GhidraError(
-                        f"{os.path.basename(path)} failed: {exc}. Nothing was changed: the "
+                        f"{os.path.basename(path)} failed: {reason}. Nothing was changed: the "
                         "script's transaction was rolled back.",
-                        error_type="TimeoutError" if timed_out else "ScriptError",
+                        error_type=kind,
                         stdout=out(),
                         stderr=err(),
                         revision=revision(),

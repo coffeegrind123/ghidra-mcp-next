@@ -11,6 +11,7 @@ from typing import Annotated
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import ANNO_MUTATE, ANNO_READ_ONLY
 from re_mcp_ghidra.session import session
@@ -65,8 +66,6 @@ def register(mcp: FastMCP) -> None:
             ) from None
 
         try:
-            from ghidra.util.task import TaskMonitor  # noqa: PLC0415
-
             program = session.program
             fid_svc = FidService()
             language = program.getLanguage()
@@ -81,7 +80,7 @@ def register(mcp: FastMCP) -> None:
 
             tx_id = program.startTransaction("Apply Function ID")
             try:
-                fid_svc.processProgram(program, query_svc, 10.0, TaskMonitor.DUMMY)
+                fid_svc.processProgram(program, query_svc, 10.0, job_monitor())
                 program.endTransaction(tx_id, True)
             except Exception as e:
                 program.endTransaction(tx_id, False)

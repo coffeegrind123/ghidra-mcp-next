@@ -12,6 +12,7 @@ from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
 from re_mcp_ghidra.analysis_deadline import timeout_warning
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
     ANNO_MUTATE,
@@ -40,7 +41,9 @@ class ReanalyzeRangeResult(BaseModel):
 class AnalysisCompleteResult(BaseModel):
     """Result of waiting for analysis to complete, with a database summary."""
 
-    status: str = Field(description="'analysis_complete' or 'analysis_timed_out'.")
+    status: str = Field(
+        description="'analysis_complete', 'analysis_timed_out' or 'analysis_cancelled'."
+    )
     completed: bool = Field(
         description="False when the deadline stopped analysis; the program stays unmarked."
     )
@@ -85,7 +88,20 @@ TimeoutS = Annotated[
 
 
 def _status(outcome: dict) -> str:
-    return "analysis_complete" if outcome["completed"] else "analysis_timed_out"
+    if outcome["completed"]:
+        return "analysis_complete"
+    return "analysis_cancelled" if outcome.get("cancelled") else "analysis_timed_out"
+
+
+def _warning(outcome: dict) -> str:
+    if outcome["completed"]:
+        return ""
+    if outcome.get("cancelled"):
+        return (
+            "Analysis was cancelled by the client: the program is partly analyzed and not "
+            "marked analyzed. run_auto_analysis finishes it."
+        )
+    return timeout_warning(outcome["timeout_s"])
 
 
 def register(mcp: FastMCP) -> None:
@@ -104,7 +120,6 @@ def register(mcp: FastMCP) -> None:
         status "analysis_complete" (or "analysis_timed_out") and completed.
         """
         from ghidra.app.cmd.disassemble import DisassembleCommand  # noqa: PLC0415
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
         program = session.program
         start = resolve_address(start_address)
@@ -118,7 +133,7 @@ def register(mcp: FastMCP) -> None:
         tx_id = program.startTransaction("Reanalyze range")
         try:
             cmd = DisassembleCommand(addr_set, addr_set)
-            cmd.applyTo(program, TaskMonitor.DUMMY)
+            cmd.applyTo(program, job_monitor())
             program.endTransaction(tx_id, True)
         except Exception as e:
             program.endTransaction(tx_id, False)
@@ -172,7 +187,7 @@ def register(mcp: FastMCP) -> None:
             completed=outcome["completed"],
             timeout_s=outcome["timeout_s"],
             seconds=outcome["seconds"],
-            warning="" if outcome["completed"] else timeout_warning(outcome["timeout_s"]),
+            warning=_warning(outcome),
             restored_functions=outcome["restored_functions"],
             function_count=func_count,
             memory_block_count=block_count,

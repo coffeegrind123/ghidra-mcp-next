@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.cdiff import code_lines, diff_c
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
@@ -247,14 +248,13 @@ def _resolve_thunk(func):
 
 def _blocks(func):
     from ghidra.program.model.block import BasicBlockModel  # noqa: PLC0415
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
     model = BasicBlockModel(session.program)
-    blocks = list(model.getCodeBlocksContaining(func.getBody(), TaskMonitor.DUMMY))
+    blocks = list(model.getCodeBlocksContaining(func.getBody(), job_monitor()))
     index = {b.getFirstStartAddress().getOffset(): i for i, b in enumerate(blocks)}
     succ: list[list[int]] = [[] for _ in blocks]
     for i, block in enumerate(blocks):
-        it = block.getDestinations(TaskMonitor.DUMMY)
+        it = block.getDestinations(job_monitor())
         while it.hasNext():
             ref = it.next()
             target = ref.getDestinationAddress()
@@ -321,7 +321,6 @@ def _count_loops(succ: list[list[int]], entry: int) -> int:
 
 
 def metrics(func) -> FunctionMetrics:
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
     program = session.program
     listing = program.getListing()
@@ -344,18 +343,15 @@ def metrics(func) -> FunctionMetrics:
         edges=edges,
         cyclomatic=max(1, edges - len(blocks) + 2),
         loops=_count_loops(succ, entry),
-        calls=len(
-            {f.getEntryPoint().getOffset() for f in func.getCalledFunctions(TaskMonitor.DUMMY)}
-        ),
+        calls=len({f.getEntryPoint().getOffset() for f in func.getCalledFunctions(job_monitor())}),
         callers=len(
-            {f.getEntryPoint().getOffset() for f in func.getCallingFunctions(TaskMonitor.DUMMY)}
+            {f.getEntryPoint().getOffset() for f in func.getCallingFunctions(job_monitor())}
         ),
         strings=len(strings),
     )
 
 
 def _call_graph():
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
     funcs = {}
     adj: dict[int, set[int]] = {}
@@ -366,7 +362,7 @@ def _call_graph():
         funcs[key] = func
         adj[key] = set()
     for key, func in funcs.items():
-        for called in func.getCalledFunctions(TaskMonitor.DUMMY):
+        for called in func.getCalledFunctions(job_monitor()):
             ck = _resolve_thunk(called).getEntryPoint().getOffset()
             if ck in funcs:
                 adj[key].add(ck)
@@ -445,12 +441,11 @@ def _normalised(func) -> list[str]:
 
 
 def _high_function(func):
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
     iface = session.decompiler()
     iface.openProgram(session.program)
     try:
-        res = iface.decompileFunction(func, DECOMPILE_TIMEOUT_S, TaskMonitor.DUMMY)
+        res = iface.decompileFunction(func, DECOMPILE_TIMEOUT_S, job_monitor())
         high = res.getHighFunction() if res is not None else None
         if high is None:
             raise GhidraError(

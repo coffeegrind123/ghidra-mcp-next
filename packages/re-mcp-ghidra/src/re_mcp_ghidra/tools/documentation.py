@@ -13,6 +13,7 @@ from typing import Annotated
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.helpers import (
     ANNO_MUTATE,
     ANNO_READ_ONLY,
@@ -103,7 +104,7 @@ def _run_selected(program, names: list[str], timeout_s: float) -> bool:
         for analyzer in chosen:
             mgr.scheduleOneTimeAnalysis(analyzer, everything)
         mgr.startAnalysis(monitor, False)
-        hit = timed_out(monitor)
+        hit = timed_out(monitor) or bool(monitor.isCancelled())
         if hit:
             mgr.cancelQueuedTasks()
         ok = True
@@ -157,9 +158,8 @@ def _static_gaps(func) -> list[str]:
 
 
 def _has_default_locals(decomp, func) -> bool:
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
-    result = decomp.decompileFunction(func, DECOMPILE_TIMEOUT_S, TaskMonitor.DUMMY)
+    result = decomp.decompileFunction(func, DECOMPILE_TIMEOUT_S, job_monitor())
     high = result.getHighFunction() if result is not None else None
     if high is None:
         return False

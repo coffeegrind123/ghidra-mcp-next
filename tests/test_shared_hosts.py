@@ -114,13 +114,24 @@ def test_analysis_blocks_the_other_databases_of_the_process():
     assert asyncio.run(scenario()) == ("a", None, None)
 
 
-def test_cancel_signal_is_not_sent_to_a_shared_process(monkeypatch):
+def test_cancel_asks_the_worker_and_sends_no_signal(monkeypatch):
+    # SIGUSR1 had no handler in the worker: its default action killed the worker.
     sent = []
     monkeypatch.setattr("os.kill", lambda pid, sig: sent.append((pid, sig)))
+    calls = []
+
+    class _Client:
+        async def call_tool_mcp(self, name, args, meta=None):
+            calls.append((name, args, meta))
+
     shared = Host(key="/p", pid=4242, databases={"a", "b"})
-    alone = Host(key="/q", pid=4343, databases={"c"})
+    worker = Worker(database_id="a", file_path="/p/a", host=shared, pid=4242)
+    worker.client = _Client()  # type: ignore[assignment]
 
-    Worker(database_id="a", file_path="/p/a", host=shared, pid=4242)._signal_cancel()
-    Worker(database_id="c", file_path="/q/c", host=alone, pid=4343)._signal_cancel()
+    async def scenario() -> None:
+        worker._signal_cancel()
+        await asyncio.sleep(0.05)
 
-    assert [pid for pid, _ in sent] == [4343]
+    asyncio.run(scenario())
+    assert sent == []
+    assert calls == [("_cancel", {}, {"re_mcp/database": "a"})]

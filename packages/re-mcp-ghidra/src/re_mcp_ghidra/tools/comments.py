@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
     ANNO_MUTATE,
@@ -57,13 +58,12 @@ class SetFunctionCommentResult(BaseModel):
 
 def _address_for_line(function: str, line: int):
     """(address, line used) for a decompiled line, or the nearest line with an address."""
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
     from re_mcp_ghidra.helpers import resolve_function  # noqa: PLC0415
     from re_mcp_ghidra.tools.functions import decompiled_lines  # noqa: PLC0415
 
     func = resolve_function(function)
-    results = session.decompiler().decompileFunction(func, 60, TaskMonitor.DUMMY)
+    results = session.decompiler().decompileFunction(func, 60, job_monitor())
     if not results.decompileCompleted():
         raise GhidraError(
             f"Decompilation failed: {results.getErrorMessage()}", error_type="DecompilationFailed"

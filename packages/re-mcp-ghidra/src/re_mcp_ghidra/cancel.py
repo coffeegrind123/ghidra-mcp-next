@@ -1,0 +1,179 @@
+# SPDX-FileCopyrightText: © 2026 ghidra-mcp-next contributors
+#
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Cancelling the jobs of one database in a worker.
+
+Every tool call is a job on the worker's main thread (helpers.call_ghidra),
+tagged with its database id. A cancel for a database:
+
+- drops its queued jobs (their futures are cancelled before they start);
+- cancels every TaskMonitor its running job registered (``job_monitor()``,
+  ``register()``): Ghidra work that checks its monitor stops with
+  CancelledException;
+- sets the job's flag, which Python code polls at safe points (``check()``,
+  and the per-line trace hook of execute and Python scripts).
+
+Nothing is interrupted at an arbitrary point: a job ends through its own
+error path, so its transaction rolls back as for any failure. Auto-analysis is
+the exception, as with its deadline and with Cancel in the Ghidra GUI: what it
+found stays and the program is not marked analyzed. A job of another database
+in the same worker is never touched.
+
+Engine-required: runs in a worker.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import logging
+import threading
+
+from re_mcp_ghidra.exceptions import GhidraError
+
+log = logging.getLogger(__name__)
+
+
+class Job:
+    """One tool call's work on the main thread."""
+
+    def __init__(self, database: str) -> None:
+        self.database = database
+        self.cancelled = False
+        self.monitors: list = []
+        self.future: concurrent.futures.Future | None = None
+
+    def cancel(self) -> None:
+        with _lock:
+            self.cancelled = True
+            monitors = list(self.monitors)
+        for monitor in monitors:
+            try:
+                monitor.cancel()
+            except Exception:
+                log.debug("monitor.cancel failed", exc_info=True)
+
+
+_lock = threading.Lock()
+_running: list[Job | None] = [None]
+_pending: set[Job] = set()
+
+
+def submitted(job: Job, future: concurrent.futures.Future) -> None:
+    with _lock:
+        job.future = future
+        _pending.add(job)
+
+
+def started(job: Job) -> None:
+    with _lock:
+        _pending.discard(job)
+        _running[0] = job
+
+
+def finished(job: Job) -> None:
+    with _lock:
+        _pending.discard(job)
+        if _running[0] is job:
+            _running[0] = None
+
+
+def current() -> Job | None:
+    return _running[0]
+
+
+def cancel(database: str | None) -> dict:
+    """Cancel *database*'s jobs (None: the running job, whoever's it is)."""
+    with _lock:
+        running = _running[0]
+        queued = [j for j in _pending if database is None or j.database == database]
+    dropped = 0
+    for job in queued:
+        job.cancelled = True
+        if job.future is not None and job.future.cancel():
+            dropped += 1
+    hit = running is not None and (database is None or running.database == database)
+    if hit:
+        running.cancel()
+    if hit or dropped:
+        log.info(
+            "Cancel for %s: running job %s, %d queued dropped",
+            database or "(signal)",
+            "cancelled" if hit else "not this database's",
+            dropped,
+        )
+    return {"running_cancelled": hit, "queued_dropped": dropped}
+
+
+def cancelled() -> bool:
+    job = _running[0]
+    return job is not None and job.cancelled
+
+
+def check() -> None:
+    """Raise Cancelled if the running job was cancelled (call at safe points)."""
+    if cancelled():
+        raise GhidraError(
+            "Cancelled by the client; the call's changes were rolled back.",
+            error_type="Cancelled",
+        )
+
+
+def register(monitor):
+    """Cancel *monitor* with the running job; returns it."""
+    job = _running[0]
+    if job is None:
+        return monitor
+    with _lock:
+        job.monitors.append(monitor)
+        already = job.cancelled
+    if already:
+        monitor.cancel()
+    return monitor
+
+
+def job_monitor():
+    """A TaskMonitor the running job's cancel cancels (a fresh one outside a job)."""
+    from ghidra.util.task import TaskMonitorAdapter  # noqa: PLC0415
+
+    return register(TaskMonitorAdapter(True))
+
+
+def install_signal_handler() -> None:
+    """Make SIGUSR1 cancel the running job instead of terminating the worker.
+
+    Without a handler SIGUSR1's default action terminates the process (measured:
+    a worker holding unsaved edits was gone 3 s after ``kill -USR1``). Python
+    runs signal handlers only on the main thread between bytecodes, which is
+    blocked in Java during long work, so the C-level handler's wakeup fd is read
+    by a thread that cancels at once. Call on the main thread.
+    """
+    import os  # noqa: PLC0415
+    import signal  # noqa: PLC0415
+    import socket  # noqa: PLC0415
+
+    if not hasattr(signal, "SIGUSR1"):
+        return
+    reader, writer = socket.socketpair()
+    reader.setblocking(True)
+    writer.setblocking(False)
+    signal.signal(signal.SIGUSR1, lambda _signum, _frame: None)
+    signal.set_wakeup_fd(writer.fileno(), warn_on_full_buffer=False)
+
+    def watch() -> None:
+        while True:
+            try:
+                data = reader.recv(64)
+            except OSError:
+                return
+            if not data:
+                return
+            if signal.SIGUSR1 in data:
+                log.info("SIGUSR1: cancelling the running job (pid %d)", os.getpid())
+                cancel(None)
+
+    threading.Thread(target=watch, daemon=True, name="sigusr1-cancel").start()
+    _keep.append((reader, writer))
+
+
+_keep: list = []
