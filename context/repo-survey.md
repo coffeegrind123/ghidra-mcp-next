@@ -188,10 +188,26 @@ PORT done: apply a `.gdt` archive's function signatures by name,
 `apply_function_signatures` (e707cfa); load a PDB, `load_pdb` (doAnalysis from a
 one-shot analyzer, not `setPdbFileOption`: see design.md "Loading a PDB").
 
-MAYBE: ChromaDB semantic search (general-text model, never re-indexed after edits; ours is
-exact and invalidated per revision: decide by top-5 hit rate against regex), bulk
-directory import (only with library linking), Decompiler Parameter ID for large programs, a scheduled
-latest-Ghidra CI job.
+SKIP after measurement: ChromaDB semantic search. Their setup was rebuilt exactly:
+Chroma's default all-MiniLM-L6-v2, one document per decompiled function, and a natural
+language query. It was scored against our regex over decompiled C. Target: stripped
+Debian libsqlite3 3.46.1, 2,765 functions. The 46 queries name internal functions (no
+symbol), with ground truth from the dbgsym. Queries and regexes were written before any
+decompiled output was read. Results (top-5 / top-1):
+- Chroma whole-function: 2/46, 0/46. The model reads only the first 256 tokens, mostly
+  locals and the signature.
+- Chroma in 40-line chunks: 4/46, 4/46.
+- Regex from the query's keywords: 2/46.
+- Regex an RE would write (constants, API calls, strings): 11/46, 5/46.
+Semantic found 3 that neither regex found (juliandayFunc, likeFunc, robust_open).
+Indexing on CPU took 192 s whole and 421 s chunked, and every edit makes the index
+stale. Stripped decompiled C has almost no English for a text model to match, so the
+model is wrong for it, not only Chroma. A code embedding model would be a different
+proposal, and it would need its own measurement. Script and queries are in
+`context/measure/semantic/`.
+
+MAYBE: bulk directory import (only with library linking), Decompiler Parameter ID for
+large programs, a scheduled latest-Ghidra CI job.
 
 MAYBE measured and fixed: real-process SIGINT with stdin open. Ctrl-C lost unsaved edits
 and the supervisor never exited; now it saves every database and exits 130
