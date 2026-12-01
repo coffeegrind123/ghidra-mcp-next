@@ -30,10 +30,52 @@ Measured and skipped:
 - Plate comments survive `set_function_prototype` (measured earlier); upstream's
   ordering rule does not apply.
 
-Still MAYBE (decide by demand): analyze_data_region, list_data_by_xrefs, BSim as the
-fuzzy engine, rule-driven API/IOC scans, program options, resize_struct,
-list_shadowed_globals, partition_program. SKIP: ~28 tools (covered, stubs, broken, GUI,
-debugger, emulation).
+The decide-by-demand MAYBEs, measured 2026-12-01 on Ghidra 12.2. Ground truth for the
+data items is stripped Debian libsqlite3 3.46.1 against its dbgsym `.symtab` (241 OBJECT
+symbols in data sections). For partitioning it is libcurl 8.23.0 against its DWARF
+compile units. Probes are in the session scratchpad; the numbers are below.
+
+- list_data_by_xrefs: PORT. Of the top 25 referenced data addresses, 12 are real named
+  globals (sqlite3CtypeMap 177 refs, sqlite3UpperToLower, sqlite3PendingByte, unixBigLock,
+  mem0, sqlite3Prng ...); most of the rest are strings. That compares with about 10% of
+  all 2,398 referenced data addresses. 4 of the 12 have no type applied (cType,
+  jsonIsOk, nullMem.0, sqlite3Stat), so list_defined_data cannot show them. 510 of the
+  2,398 referenced addresses are undefined. Ours counts references into a defined item's
+  fields for the item (field_refs), counts distinct referencing functions, and sorts by
+  either.
+- analyze_data_region: SKIP. 111 objects of 8 bytes or more start at an undefined
+  address. Upstream's extent rule (scan to the next non-DAT_ symbol) got 5 of them
+  exactly (103 too long). The spec's fix (stop at defined data or any symbol) got 26
+  (38 short, 47 long). An extent that is wrong 3 times in 4 misleads more than it helps.
+- list_shadowed_globals: SKIP. 169 symbols sit inside a larger defined data unit, every
+  one a DEFAULT offcut label; there are no named ones.
+- resize_struct: PORT. `replaceAtOffset` past the end throws "Offset 16 is beyond end of
+  structure (8)", so add_struct_member could not place a field past the end. No tool
+  shrank a structure (delete_struct_member keeps the size). Now resize_struct grows with
+  `growStructure` or shrinks with `setLength`; it refuses a shrink that removes members
+  unless force, and refuses unions and packed structures. add_struct_member grows a
+  structure to fit a member placed past its end (`grew_by`).
+- Program options: PORT as get_program_options / set_program_option. The groups are
+  Analyzers (configure_analyzer covers these), Decompiler (Prototype Evaluation),
+  Disassembler (3 flags), Program Information (25) and Specification Extensions. No tool
+  read the last four. Two problems found while porting: the Disassembler group drops out
+  of `getOptionsNames()` after later edits (design.md "Program options"), and the shared
+  decompiler ignored a Prototype Evaluation change. Test watched failing first.
+- BSim as the fuzzy engine: done earlier. It is a `match_functions` algorithm (89e4fdc,
+  `matching-measurements.md`).
+- Rule-driven API/IOC scans: SKIP. Their rules match API names by substring, which gives
+  false positives. The exact-name form is find_common_callers(addresses, depth): imports
+  count through thunks, and depth gives the call-tree closure. find_import_references
+  lists each use, and an IOC regex is list_strings(filter) plus find_code_by_string. The
+  one part not covered is "k of n APIs" matching, and nothing has needed it.
+- partition_program: SKIP. On libcurl (1,384 functions, 147 compile units, every unit
+  one contiguous run), upstream's literal-locality cuts got precision 0.152 and recall
+  0.158. Random cuts at the true count got 0.110 / 0.110, and address bands of 5/10/20
+  got 0.09-0.12 precision. Only 1 function referenced a source-path string. Their MMIO
+  (firmware) and Class::Method (C++) partitioners have no corpus here and stay unmeasured;
+  without them the cascade falls back to address bands, which do no better than chance.
+
+SKIP: ~28 tools (covered, stubs, broken, GUI, debugger, emulation).
 
 Upstream flaws not to copy: CALL_EXT hash collisions and offset-based jump targets in
 the function hash, name-based callee matching in fuzzy match, many-to-one bulk matches,
