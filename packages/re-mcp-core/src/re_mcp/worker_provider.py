@@ -54,6 +54,7 @@ from re_mcp import catalog_cache, ensure_run_id, resolve_log_file
 from re_mcp.backend import Backend
 from re_mcp.context import notify_resources_changed, try_get_context
 from re_mcp.exceptions import BackendError
+from re_mcp.helpers import DATABASE_META_KEY
 from re_mcp.transforms import unwrap_auto_wrapped
 
 log = logging.getLogger(__name__)
@@ -259,11 +260,28 @@ _INACTIVE_STATES = frozenset({WorkerState.DEAD, WorkerState.STARTING})
 
 
 @dataclass
+class Host:
+    """One worker process and its MCP client, serving one or more databases.
+
+    Databases whose backend ``host_key`` is equal (Ghidra: programs of one
+    project, which only one process can hold open) share a Host; the process
+    stops when its last database closes. ``key`` None: a Host of its own.
+    """
+
+    key: str | None
+    client: Client | None = None
+    exit_stack: contextlib.AsyncExitStack | None = None
+    pid: int | None = None
+    databases: set[str] = field(default_factory=set)
+
+
+@dataclass
 class Worker:
     database_id: str
     file_path: str
+    host_key: str | None = None
+    host: Host | None = None
     client: Client | None = None
-    _exit_stack: contextlib.AsyncExitStack | None = None
     pid: int | None = None
     _state: WorkerState = WorkerState.STARTING
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -379,6 +397,10 @@ class Worker:
                 self._analysis_task = None
 
     def _signal_cancel(self):
+        if self.host is not None and len(self.host.databases) > 1:
+            # The process also runs other databases' calls; a signal would
+            # interrupt whichever job is running, not necessarily this one.
+            return
         if self.pid is not None and hasattr(signal, "SIGUSR1"):
             with contextlib.suppress(OSError):
                 os.kill(self.pid, signal.SIGUSR1)
@@ -453,6 +475,15 @@ class RoutingTool(Tool):
                 f"Database '{worker.database_id}' is being analyzed in the background. "
                 "Tools are blocked during analysis — call "
                 "wait_for_analysis to block until analysis completes, then retry."
+            )
+
+        # A database sharing the process waits behind the analysis job.
+        busy = self._provider.analyzing_sibling(worker)
+        if busy is not None and self.name != "wait_for_analysis":
+            raise ToolError(
+                f"Database '{busy}' shares this database's worker (same project) and is "
+                "being analyzed; tools on the project's databases wait for it. Call "
+                f"wait_for_analysis(database='{busy}'), then retry."
             )
 
         # Implicitly attach the calling session so the reference count
@@ -534,13 +565,15 @@ class RoutingTemplate(ResourceTemplate):
                 await self._provider.mark_worker_dead(worker)
                 raise ResourceError("Worker closed before resource read could start.")
             try:
-                result = await client.read_resource_mcp(backend_uri)
+                result = await client.read_resource_mcp(
+                    backend_uri, meta={DATABASE_META_KEY: worker.database_id}
+                )
             except McpError as exc:
                 if exc.error.code in (_MCP_CONNECTION_CLOSED, _MCP_REQUEST_TIMEOUT):
                     await self._provider.mark_worker_dead(worker)
                 raise
             except (anyio.ClosedResourceError, anyio.EndOfStream, BrokenPipeError, OSError) as exc:
-                await self._provider.mark_worker_dead(worker)
+                await self._provider.mark_worker_dead(worker, process_gone=True)
                 raise ResourceError(f"Worker connection lost during resource read: {exc}") from exc
             except Exception as exc:
                 raise ResourceError(f"Resource read failed: {exc}") from exc
@@ -840,6 +873,8 @@ class WorkerPoolProvider(Provider):
         self._workers: dict[str, Worker] = {}  # canonical path -> Worker
         self._id_to_path: dict[str, str] = {}  # database_id -> canonical path
         self._lock = asyncio.Lock()
+        self._hosts: dict[str, Host] = {}  # host key -> live shared Host
+        self._host_locks: dict[str, asyncio.Lock] = {}
         self._routing_tools: dict[str, RoutingTool] = {}  # name -> RoutingTool
         self._routing_templates: list[RoutingTemplate] = []
         self._bootstrapped = False
@@ -1411,7 +1446,12 @@ class WorkerPoolProvider(Provider):
                 base_id = _normalize_id(stem)
                 db_id = self._unique_id(base_id)
 
-            worker = Worker(database_id=db_id, file_path=canonical)
+            host_key_fn = getattr(self._backend, "host_key", None)
+            worker = Worker(
+                database_id=db_id,
+                file_path=canonical,
+                host_key=host_key_fn(file_path, **backend_kwargs) if host_key_fn else None,
+            )
             worker.attach(session_id)
             self._workers[canonical] = worker
             self._id_to_path[db_id] = canonical
@@ -1506,16 +1546,22 @@ class WorkerPoolProvider(Provider):
         Sets ``worker._ready_event`` when the database is open and the worker
         is ready to accept tool calls (or on failure).
         """
-        client = Client(self._worker_transport(label=db_id))
-        stack = contextlib.AsyncExitStack()
+        host: Host | None = None
+        reused = False
 
         async def _cleanup_stack(label: str) -> None:
-            """Close the async exit stack and kill the worker process."""
+            """Close a host spawned for this open and kill its process.
+
+            A shared host that was reused keeps running for its other databases.
+            """
+            if host is None or reused:
+                return
             try:
-                await asyncio.shield(stack.aclose())
+                if host.exit_stack is not None:
+                    await asyncio.shield(host.exit_stack.aclose())
             except Exception:
                 log.debug("stack cleanup failed during %s for %s", label, db_id, exc_info=True)
-            await _kill_pid(worker.pid)
+            await _kill_pid(host.pid)
 
         async def _remove():
             """Remove the worker entry entirely (used on cancellation)."""
@@ -1531,39 +1577,63 @@ class WorkerPoolProvider(Provider):
                 worker.state = WorkerState.DEAD
 
         try:
-            # Force-stop stale worker before spawning a replacement.
+            # Force-stop stale worker before spawning a replacement (and before
+            # taking the host lock, which closing it may need).
             if stale_worker is not None:
                 log.debug("Closing stale worker for %s before respawning", db_id)
                 await self._close_client(stale_worker)
 
-            log.info("Spawning worker subprocess for %s (path=%s)", db_id, canonical)
-            await self._session_log(mcp_session, "info", f"Opening database {db_id}...")
+            # Held until the open finishes, so a second open of the same project
+            # waits for this host instead of starting a process the lock refuses.
+            async with self._host_lock(worker.host_key):
+                live = self._hosts.get(worker.host_key) if worker.host_key else None
+                if live is not None and live.client is not None:
+                    host, reused = live, True
+                    log.info(
+                        "Opening %s in the worker of %s (pid=%s)", db_id, worker.host_key, live.pid
+                    )
+                else:
+                    host = Host(key=worker.host_key, exit_stack=contextlib.AsyncExitStack())
+                    log.info("Spawning worker subprocess for %s (path=%s)", db_id, canonical)
+                await self._session_log(mcp_session, "info", f"Opening database {db_id}...")
 
-            await stack.enter_async_context(client)
-            log.debug(
-                "Worker subprocess connected for %s, sending open_database(%s)", db_id, file_path
-            )
-            open_args: dict[str, Any] = {
-                "file_path": file_path,
-                "run_auto_analysis": False,
-                "force_new": force_new,
-            }
-            open_args.update({k: v for k, v in backend_kwargs.items() if v is not None})
-            result = await client.call_tool_mcp("open_database", open_args)
+                if not reused:
+                    client = Client(self._worker_transport(label=db_id))
+                    await host.exit_stack.enter_async_context(client)
+                    host.client = client
+                log.debug(
+                    "Worker subprocess connected for %s, sending open_database(%s)",
+                    db_id,
+                    file_path,
+                )
+                open_args: dict[str, Any] = {
+                    "file_path": file_path,
+                    "run_auto_analysis": False,
+                    "force_new": force_new,
+                }
+                open_args.update({k: v for k, v in backend_kwargs.items() if v is not None})
+                result = await host.client.call_tool_mcp(
+                    "open_database", open_args, meta={DATABASE_META_KEY: db_id}
+                )
 
-            result_data = parse_result(result)
-            log.debug("Worker open_database result for %s: %s", db_id, result_data)
-            require_success(result, result_data, "Worker failed to open database")
-            metadata = {k: result_data[k] for k in _WORKER_META_KEYS if k in result_data}
+                result_data = parse_result(result)
+                log.debug("Worker open_database result for %s: %s", db_id, result_data)
+                if not reused:
+                    host.pid = result_data.get("pid")
+                require_success(result, result_data, "Worker failed to open database")
+                metadata = {k: result_data[k] for k in _WORKER_META_KEYS if k in result_data}
 
-            async with self._lock:
-                worker.client = client
-                worker._exit_stack = stack
-                worker.state = WorkerState.IDLE
-                worker.pid = result_data.get("pid")
-                worker.metadata = metadata
-                worker.warnings = list(result_data.get("warnings") or [])
-                worker.last_activity = time.monotonic()
+                async with self._lock:
+                    host.databases.add(db_id)
+                    if host.key is not None:
+                        self._hosts[host.key] = host
+                    worker.host = host
+                    worker.client = host.client
+                    worker.state = WorkerState.IDLE
+                    worker.pid = host.pid
+                    worker.metadata = metadata
+                    worker.warnings = list(result_data.get("warnings") or [])
+                    worker.last_activity = time.monotonic()
 
             for w in worker.warnings:
                 log.warning("Worker %s open warning: %s", db_id, w)
@@ -1723,7 +1793,9 @@ class WorkerPoolProvider(Provider):
                     async with asyncio.timeout(60):
                         async with worker.dispatch():
                             result = await worker.client.call_tool_mcp(
-                                "close_database", {"save": save}
+                                "close_database",
+                                {"save": save},
+                                meta={DATABASE_META_KEY: db_id},
                             )
                     if result.isError:
                         error = parse_result(result).get("error") or "close_database failed"
@@ -1868,8 +1940,18 @@ class WorkerPoolProvider(Provider):
             )
             async with self._lock:
                 worker.state = WorkerState.DEAD
+                self._forget_host(worker)
 
         worker._death_watcher = asyncio.create_task(_watch(), name=f"death-watch-{db_id}")
+
+    def _host_lock(self, key: str | None) -> contextlib.AbstractAsyncContextManager[Any]:
+        """The lock serializing open and teardown of the shared host *key*."""
+        if key is None:
+            return contextlib.nullcontext()
+        lock = self._host_locks.get(key)
+        if lock is None:
+            lock = self._host_locks[key] = asyncio.Lock()
+        return lock
 
     async def _close_client(self, worker: Worker) -> None:
         async with self._lock:
@@ -1882,21 +1964,49 @@ class WorkerPoolProvider(Provider):
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await watcher
         worker._death_watcher = None
-        if worker._exit_stack:
-            try:
-                # Shield from external cancellation so cleanup always completes.
-                await asyncio.shield(worker._exit_stack.aclose())
-            except Exception:
-                log.debug("exit stack cleanup failed for %s", worker.database_id, exc_info=True)
-            worker._exit_stack = None
-            worker.client = None
-        # Fallback: if transport cleanup didn't kill the process, do it directly.
-        await _kill_pid(worker.pid)
+        worker.client = None
+        host = worker.host
+        if host is None:
+            return
+        async with self._host_lock(host.key):
+            host.databases.discard(worker.database_id)
+            if host.databases:
+                # Other databases of the project still use the process.
+                log.debug(
+                    "%s left the worker of %s; %d database(s) remain",
+                    worker.database_id,
+                    host.key,
+                    len(host.databases),
+                )
+                return
+            if host.key is not None and self._hosts.get(host.key) is host:
+                del self._hosts[host.key]
+            if host.exit_stack is not None:
+                try:
+                    # Shield from external cancellation so cleanup always completes.
+                    await asyncio.shield(host.exit_stack.aclose())
+                except Exception:
+                    log.debug("exit stack cleanup failed for %s", worker.database_id, exc_info=True)
+                host.exit_stack = None
+                host.client = None
+            # Fallback: if transport cleanup didn't kill the process, do it directly.
+            await _kill_pid(host.pid)
 
-    async def mark_worker_dead(self, worker: Worker) -> None:
+    def _forget_host(self, worker: Worker) -> None:
+        """The process is gone: new opens of its project must not reuse its client.
+
+        Its other databases find out on their next call (connection lost).
+        """
+        host = worker.host
+        if host is not None and host.key is not None and self._hosts.get(host.key) is host:
+            del self._hosts[host.key]
+
+    async def mark_worker_dead(self, worker: Worker, *, process_gone: bool = False) -> None:
         async with self._lock:
             self._workers.pop(worker.file_path, None)
             self._id_to_path.pop(worker.database_id, None)
+            if process_gone:
+                self._forget_host(worker)
 
         await self._close_client(worker)
 
@@ -1975,6 +2085,16 @@ class WorkerPoolProvider(Provider):
             except Exception:
                 log.warning("detach_all: terminate failed for %s", worker.file_path, exc_info=True)
 
+    def analyzing_sibling(self, worker: Worker) -> str | None:
+        """Id of another database in *worker*'s process that is being analyzed."""
+        host = worker.host
+        if host is None or len(host.databases) < 2:
+            return None
+        for other in self._workers.values():
+            if other is not worker and other.host is host and other.analyzing:
+                return other.database_id
+        return None
+
     def _active_count(self) -> int:
         """Count workers that are not DEAD (includes STARTING)."""
         return sum(1 for w in self._workers.values() if w.state != WorkerState.DEAD)
@@ -2033,7 +2153,9 @@ class WorkerPoolProvider(Provider):
                     worker.database_id,
                 )
             try:
-                result = await client.call_tool_mcp(tool_name, arguments)
+                result = await client.call_tool_mcp(
+                    tool_name, arguments, meta={DATABASE_META_KEY: worker.database_id}
+                )
                 log.debug("proxy_to_worker: %s.%s completed", worker.database_id, tool_name)
                 return result
 
@@ -2053,7 +2175,7 @@ class WorkerPoolProvider(Provider):
                     tool_name,
                     exc,
                 )
-                await self.mark_worker_dead(worker)
+                await self.mark_worker_dead(worker, process_gone=True)
                 return _error_result(
                     f"Worker connection lost during '{tool_name}'.",
                     "WorkerCrashed",
@@ -2080,7 +2202,7 @@ class WorkerPoolProvider(Provider):
     ) -> types.CallToolResult:
         code = exc.error.code
         if code == _MCP_CONNECTION_CLOSED:
-            await self.mark_worker_dead(worker)
+            await self.mark_worker_dead(worker, process_gone=True)
             return _error_result(
                 f"Worker crashed during '{tool_name}'.",
                 "WorkerCrashed",

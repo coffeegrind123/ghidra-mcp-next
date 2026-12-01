@@ -41,6 +41,26 @@ def set_main_executor(executor: concurrent.futures.Executor) -> None:
     _main_executor = executor
 
 
+# Request _meta key carrying the supervisor's database id to a worker. A worker
+# can serve several databases (programs of one locked project), so every call
+# names the one it is for.
+DATABASE_META_KEY = "re_mcp/database"
+
+
+def request_database() -> str:
+    """The database id in the current MCP request's _meta, or "" outside one."""
+    try:
+        from fastmcp.server.dependencies import get_context  # noqa: PLC0415
+
+        meta = get_context().request_context.meta
+    except Exception:
+        return ""
+    if meta is None:
+        return ""
+    value = (meta.model_extra or {}).get(DATABASE_META_KEY)
+    return value if isinstance(value, str) else ""
+
+
 async def dispatch_to_main(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Dispatch a sync function to the main thread and await the result.
 

@@ -165,7 +165,9 @@ class _Live:
                 log.exception("Error releasing Version Tracking session %s", self.name)
 
 
-_sessions: dict[str, _Live] = {}
+def _sessions() -> dict[str, _Live]:
+    """This program's live VT sessions (see Session.scratch)."""
+    return session.scratch("version_tracking.sessions", dict)
 
 
 def _key(name: str) -> str:
@@ -173,9 +175,9 @@ def _key(name: str) -> str:
 
 
 def _get(name: str) -> _Live:
-    live = _sessions.get(name)
+    live = _sessions().get(name)
     if live is None:
-        known = ", ".join(sorted(_sessions)) or "none"
+        known = ", ".join(sorted(_sessions())) or "none"
         raise GhidraError(
             f"No Version Tracking session {name!r} on this database (open: {known}). "
             "version_track opens one.",
@@ -848,7 +850,7 @@ def open_session(
     from ghidra.program.util import GhidraProgramUtilities  # noqa: PLC0415
     from java.lang import Object as JObject  # noqa: PLC0415
 
-    existing = _sessions.get(name)
+    existing = _sessions().get(name)
     if existing is not None:
         same = (
             existing.source_project,
@@ -927,7 +929,7 @@ def open_session(
         source_url=source_url,
         source_version=source_version,
     )
-    _sessions[name] = live
+    _sessions()[name] = live
     session.attach(_key(name), lambda: _forget(name))
     warnings = []
     if src.getLanguageID() != dst.getLanguageID():
@@ -957,7 +959,7 @@ def _release_partial(src, close_store, consumer) -> None:
 
 
 def _forget(name: str) -> None:
-    live = _sessions.pop(name, None)
+    live = _sessions().pop(name, None)
     if live is not None:
         live.release()
 
@@ -1071,7 +1073,7 @@ def register(mcp: FastMCP) -> None:
         source_url and source_version (a server source read without checkout, else
         null), match_sets: [{correlator, matches}], associations: {status: count}}]}.
         """
-        return {"sessions": [_describe(live) for live in _sessions.values()]}
+        return {"sessions": [_describe(live) for live in _sessions().values()]}
 
     @mcp.tool(annotations=ANNO_MUTATE, tags={"matching", "version_tracking"})
     @session.require_open
