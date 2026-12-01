@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: © 2026 ghidra-mcp-next contributors
+#
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The server against a real Ghidra: transactions, rollback, undo, save,
+# projects. Called by ci.yml (the pinned versions) and ghidra-latest.yml (the
+# newest Ghidra release).
+
+name: Live tests
+
+on:
+  workflow_call:
+    inputs:
+      ghidra:
+        description: Ghidra version, as in its release tag Ghidra_<version>_build.
+        required: true
+        type: string
+      zip:
+        description: The release asset to download.
+        required: true
+        type: string
+      java:
+        description: JDK major version; empty reads application.java.min from the release.
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v6
+      - name: Cache Ghidra
+        id: ghidra-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/ghidra
+          key: ghidra-${{ inputs.ghidra }}
+      - name: Download Ghidra ${{ inputs.ghidra }}
+        if: steps.ghidra-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o /tmp/ghidra.zip \
+            "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${{ inputs.ghidra }}_build/${{ inputs.zip }}"
+          mkdir -p ~/ghidra && unzip -q /tmp/ghidra.zip -d ~/ghidra
+      - name: Pick the JDK
+        id: jdk
+        env:
+          JAVA_INPUT: ${{ inputs.java }}
+        run: |
+          java="$JAVA_INPUT"
+          if [ -z "$java" ]; then
+            props="$(ls -d ~/ghidra/ghidra_*_PUBLIC)/Ghidra/application.properties"
+            java="$(sed -n 's/^application\.java\.min=//p' "$props" | tr -d '[:space:]')"
+          fi
+          if [ -z "$java" ]; then
+            echo "::error::No JDK version given and none in application.properties"
+            exit 1
+          fi
+          echo "version=$java" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ steps.jdk.outputs.version }}
+      - name: Live tests
+        env:
+          RE_MCP_LOG_DIR: ${{ runner.temp }}/worker-logs
+          GHIDRA_MCP_LOG_LEVEL: INFO
+          RE_MCP_LOG_LEVEL: INFO
+          # A worker whose call runs 5 minutes dumps its Python and Java stacks to its log.
+          GHIDRA_MCP_STALL_DUMP_S: "300"
+        run: |
+          export GHIDRA_INSTALL_DIR="$(ls -d ~/ghidra/ghidra_*_PUBLIC)"
+          mkdir -p "$RE_MCP_LOG_DIR"
+          # A hang leaves nothing in the log before the job timeout cancels it.
+          # At 12 minutes (a full run takes about 6), dump the processes, the Python stacks and the
+          # tail of each worker's stderr, while the processes still exist.
+          (
+            uv tool install -q py-spy >/dev/null 2>&1 || true
+            sleep 720
+            echo "::group::hang diagnostics"
+            free -m
+            ps -eo pid,ppid,rss,etimes,stat,args --sort=pid | cut -c1-220
+            sudo dmesg -T | grep -iE "killed process|out of memory|oom" | tail -n 20 || true
+            # Workers run as "python -m re_mcp_ghidra.server".
+            for pid in $(pgrep -f 're-mcp-ghidra|re_mcp_ghidra.server|pytest'); do
+              echo "== py-spy $pid"
+              sudo "$HOME/.local/bin/py-spy" dump --pid "$pid" || true
+            done
+            for f in "$RE_MCP_LOG_DIR"/*; do echo "== $f"; tail -n 400 "$f"; done
+            echo "::endgroup::"
+          ) &
+          uv run pytest tests/live -m live -v
+      - name: Upload worker logs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: worker-logs-${{ inputs.ghidra }}
+          path: ${{ runner.temp }}/worker-logs
