@@ -214,8 +214,13 @@ argument registers. Stock pyghidra reproduces it, so the fault is Ghidra's
 whole-program pass (design.md "Decompiler Parameter ID"). list_analyzers,
 configure_analyzer and run_auto_analysis now warn on ELF.
 
-MAYBE: bulk directory import (only with library linking), a scheduled latest-Ghidra CI
-job.
+PORT done: a scheduled latest-Ghidra CI job. `ghidra-latest.yml` runs every Monday, plus
+by hand with `force`. It runs the live tests on Ghidra's latest release through the
+reusable `live.yml`, takes the JDK from the release's `application.java.min`, and skips
+when ci.yml's matrix already has that version (dfde34d; the forced run 46607071996
+passed on 12.2).
+
+MAYBE: bulk directory import (only with library linking).
 
 MAYBE measured and fixed: real-process SIGINT with stdin open. Ctrl-C lost unsaved edits
 and the supervisor never exited; now it saves every database and exits 130
