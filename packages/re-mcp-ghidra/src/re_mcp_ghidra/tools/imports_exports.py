@@ -36,6 +36,13 @@ class ImportItem(BaseModel):
     ordinal: int | None = Field(
         default=None, description="Ordinal, for imports by ordinal (PE Ordinal_N)."
     )
+    library_program: str | None = Field(
+        default=None,
+        description=(
+            "The library's program in this project, when linked (import_directory, "
+            "link_library); resolve_import finds the export there."
+        ),
+    )
 
 
 ORDINAL_PREFIX = "Ordinal_"  # Ghidra's name for a PE import by ordinal (SymbolUtilities)
@@ -94,7 +101,8 @@ def register(mcp: FastMCP) -> None:
         "kernel32", "libc"). After finding an import address, use
         get_xrefs_to to find all code that calls it, or find_import_references
         by name (also follows stubs and IAT/GOT slots). Returns {items: [{module,
-        address, name, original_name, ordinal}], total, offset, limit, has_more}.
+        address, name, original_name, ordinal, library_program}], total, offset,
+        limit, has_more}.
 
         Args:
             module_filter: Optional substring to filter module/library names (case-insensitive).
@@ -109,6 +117,7 @@ def register(mcp: FastMCP) -> None:
             for lib_name in ext_mgr.getExternalLibraryNames():
                 if filter_lower and filter_lower not in lib_name.lower():
                     continue
+                linked = ext_mgr.getExternalLibraryPath(lib_name)
                 for ext_loc in ext_mgr.getExternalLocations(lib_name):
                     sym = ext_loc.getSymbol()
                     if sym is None:
@@ -123,6 +132,7 @@ def register(mcp: FastMCP) -> None:
                         name=name,
                         original_name=original if original != name else None,
                         ordinal=_ordinal(original, name),
+                        library_program=str(linked) if linked else None,
                     ).model_dump()
 
         return paginate_iter(_gen(), offset, limit)
@@ -152,7 +162,7 @@ def register(mcp: FastMCP) -> None:
         jumps to it, and a read of its IAT/GOT pointer slot (call [__imp_X];
         mov rax,[GOT]; call rax). Returns {items: [{from_address, function,
         ref_type, is_call, via}], total, offset, limit, has_more, imports:
-        [matched import addresses]}.
+        [matched import addresses], libraries: {library: linked program or null}}.
         """
         program = session.program
         fm = program.getFunctionManager()
@@ -232,6 +242,14 @@ def register(mcp: FastMCP) -> None:
         items = sorted(found.values(), key=lambda r: (r.function or "", r.from_address))
         page = paginate_iter((i.model_dump() for i in items), offset, limit)
         page["imports"] = sorted(format_location(f.getEntryPoint()) for f in externals)
+        ext_mgr = program.getExternalManager()
+        page["libraries"] = {}
+        for func in externals:
+            loc = func.getExternalLocation()
+            if loc is not None:
+                lib = str(loc.getLibraryName())
+                linked = ext_mgr.getExternalLibraryPath(lib)
+                page["libraries"][lib] = str(linked) if linked else None
         return page
 
     @mcp.tool(annotations=ANNO_READ_ONLY, tags={"metadata"})

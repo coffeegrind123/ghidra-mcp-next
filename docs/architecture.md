@@ -35,7 +35,7 @@ The **serve mode** (`<backend> serve`) runs the daemon directly (used by the pro
 
 The **stop command** (`<backend> stop`) gracefully shuts down a running daemon.
 
-For single-database usage, there is one worker. Multiple workers are spawned when `open_database` is called multiple times (the default keeps previously opened databases open). Databases of one Ghidra project share a worker, because only one process can hold a project open: the worker keeps one session per database, and every call names its database in `_meta["re_mcp/database"]`.
+For single-database usage, there is one worker. Multiple workers are spawned when `open_database` is called multiple times (the default keeps previously opened databases open). Databases of one Ghidra project share a worker, because only one process can hold a project open: the worker keeps one session per database, and every call names its database in `_meta["re_mcp/database"]`. `import_directory` runs in the project's worker the same way.
 
 ## Design Decisions
 

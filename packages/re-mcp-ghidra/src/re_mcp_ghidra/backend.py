@@ -6,11 +6,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
+from fastmcp.server.context import Context
 from pydantic import Field
 from re_mcp.backend import BackendInfo
 
@@ -26,7 +28,9 @@ Start: open_database(file_path) imports a binary into <dir>/ghidra_projects/ \
 (the directory must be writable); for an existing project pass the .gpr as \
 file_path plus program (list_project_files shows the paths). It returns at once: \
 call wait_for_analysis(database) before anything else. Every other tool takes \
-database (the id open_database returned).
+database (the id open_database returned). A firmware tree or a program with its \
+libraries: import_directory imports a directory into one project and links each \
+program to its libraries; open its programs with the .gpr, several at once.
 
 Work loop: read (decompile_function, get_function, get_xrefs_to, list_strings, \
 find_code_by_string) -> plan -> ONE batch per coherent change (renames, \
@@ -280,6 +284,139 @@ class GhidraBackend:
                 analysis_timeout_s=analysis_timeout_s,
                 **extra,
             )
+
+        @mcp.tool(annotations={"title": "Import Directory"})
+        async def import_directory(
+            directory: Annotated[
+                str,
+                Field(
+                    description=(
+                        "Directory whose files to import (a firmware root, or a program "
+                        'with its libraries). Example: "/work/fw/rootfs"'
+                    )
+                ),
+            ],
+            project: Annotated[
+                str,
+                Field(
+                    description=(
+                        "The project's .gpr file, created if missing; empty uses "
+                        "<directory>/ghidra_projects/<directory name>.gpr. Example: "
+                        '"/work/fw/ghidra_projects/rootfs.gpr"'
+                    )
+                ),
+            ] = "",
+            recursive: Annotated[
+                bool,
+                Field(
+                    description=("Include subdirectories, kept as project folders. Example: true")
+                ),
+            ] = True,
+            link_libraries: Annotated[
+                bool,
+                Field(
+                    description=(
+                        "Link every program's imported libraries to the project's programs "
+                        "of that name (file name, symlink name or ELF SONAME). Example: true"
+                    )
+                ),
+            ] = True,
+            language: Annotated[
+                str,
+                Field(
+                    description=(
+                        "Ghidra language id for every file, when detection fails (raw "
+                        'firmware). Example: "ARM:LE:32:v8"'
+                    )
+                ),
+            ] = "",
+            compiler_spec: Annotated[
+                str, Field(description='Compiler spec id for language. Example: "gcc"')
+            ] = "",
+            loader_options: Annotated[
+                dict[str, str],
+                Field(
+                    description=(
+                        "Loader options for every file, as open_database takes them. "
+                        'Example: {"Image Base": "0x10000"}'
+                    )
+                ),
+            ] = {},  # noqa: B006
+            max_files: Annotated[
+                int,
+                Field(
+                    ge=1,
+                    description=("Refuse a directory with more files than this. Example: 2000"),
+                ),
+            ] = 2000,
+            time_limit_s: Annotated[
+                float,
+                Field(
+                    ge=0,
+                    allow_inf_nan=False,
+                    description=(
+                        "Stop starting new imports after this many seconds (the rest are "
+                        "listed as failed; run again to continue). 0: no limit. Example: 600"
+                    ),
+                ),
+            ] = 0,
+            ctx: Context | None = None,
+        ) -> dict:
+            """Import every program in a directory into one project and link libraries.
+
+            Use for a firmware root filesystem or an executable with its
+            libraries, so imports can be followed into the library that exports
+            them (list_imports library_program, resolve_import). No analysis
+            runs: open programs with open_database(file_path=<project>,
+            program=<path>, run_auto_analysis=true). Files already in the
+            project are kept (changed: true when the file differs) and linking
+            reruns over the whole project, so running it again after adding
+            files links them too. Only files in the directory are imported;
+            libraries are never taken from this machine. Returns {project,
+            imported, existing, skipped, failed, links, already_linked,
+            unresolved, ambiguous, unsaved, <list>_count, truncated, seconds}.
+            """
+            from re_mcp.transforms import run_with_heartbeat  # noqa: PLC0415
+
+            directory = os.path.realpath(os.path.expanduser(directory))
+            if not os.path.isdir(directory):
+                raise GhidraError(f"Not a directory: {directory}", error_type="FileNotFoundError")
+            if project:
+                gpr = os.path.realpath(os.path.expanduser(project))
+                if not gpr.endswith(_PROJECT_EXT):
+                    raise GhidraError(
+                        f"project must be a .gpr path, got {project!r}",
+                        error_type="InvalidArgument",
+                    )
+            else:
+                name = os.path.basename(directory) or "root"
+                gpr = os.path.join(directory, _PROJECT_SUBDIR, name + _PROJECT_EXT)
+            project_dir = os.path.dirname(gpr)
+            project_name = os.path.basename(gpr)[: -len(_PROJECT_EXT)]
+            if not _plain_name(project_name):
+                raise GhidraError(
+                    f"Ghidra refuses {project_name!r} as a project name; pass project with a "
+                    "name of letters, digits and .-=@ _()[]~+ (not starting with '.').",
+                    error_type="InvalidArgument",
+                )
+            args = {
+                "directory": directory,
+                "project_dir": project_dir,
+                "project_name": project_name,
+                "recursive": recursive,
+                "link": link_libraries,
+                "language": language,
+                "compiler_spec": compiler_spec,
+                "loader_options": loader_options,
+                "max_files": max_files,
+                "time_limit_s": time_limit_s,
+            }
+            key = GhidraBackend.host_key(gpr)
+            task = asyncio.create_task(
+                pool.call_on_host(key, "_import_directory", args, label="import")
+            )
+            await run_with_heartbeat(task, ctx)
+            return task.result()
 
         @mcp.tool(annotations={"title": "List Project Files", "readOnlyHint": True})
         def list_project_files(
