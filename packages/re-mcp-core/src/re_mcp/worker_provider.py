@@ -1944,6 +1944,28 @@ class WorkerPoolProvider(Provider):
 
         worker._death_watcher = asyncio.create_task(_watch(), name=f"death-watch-{db_id}")
 
+    async def call_on_host(
+        self, host_key: str, tool_name: str, arguments: dict[str, Any], *, label: str
+    ) -> dict[str, Any]:
+        """Call a worker tool in the process that holds *host_key*'s project.
+
+        For work on a project rather than one database (importing into it). The
+        project's live worker is used when one has a database open, so the call
+        never meets the project lock; otherwise a worker is started for the call
+        and stopped after it. The host lock is held throughout, so no database
+        of the project opens or closes meanwhile. Raises BackendError on failure.
+        """
+        async with self._host_lock(host_key):
+            live = self._hosts.get(host_key)
+            if live is not None and live.client is not None:
+                result = await live.client.call_tool_mcp(tool_name, arguments)
+            else:
+                async with Client(self._worker_transport(label=label)) as client:
+                    result = await client.call_tool_mcp(tool_name, arguments)
+        data = parse_result(result)
+        require_success(result, data, f"{tool_name} failed")
+        return data
+
     def _host_lock(self, key: str | None) -> contextlib.AbstractAsyncContextManager[Any]:
         """The lock serializing open and teardown of the shared host *key*."""
         if key is None:

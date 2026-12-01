@@ -153,6 +153,13 @@ signature and documentation.
 | `set_variable_storage` |  | Move a parameter or local to different storage (register or stack slot). |
 | `tag_function` |  | Add or remove tags on a function (free-form labels for grouping). |
 
+## imports
+
+| Tool | Listed | What it does |
+|---|---|---|
+| `link_library` |  | Link an imported library to its program in this project, or clear the link. |
+| `resolve_import` |  | Follow an import into the program of the library that exports it. |
+
 ## lifecycle
 
 | Tool | Listed | What it does |
@@ -166,6 +173,7 @@ signature and documentation.
 | `diff_programs` |  | Summarise what changed between two builds, function by function. |
 | `diff_strings` |  | List strings (or defined data) added or removed between two builds. |
 | `execute` | yes | Run Python 3 against the open program, in ONE transaction. |
+| `import_directory` |  | Import every program in a directory into one project and link libraries. |
 | `list_databases` | yes | List the databases open in this server. |
 | `list_project_files` | yes | List the folders and files stored in an existing Ghidra project. |
 | `list_repositories` |  | List the repositories on a Ghidra Server that the configured user can see. |

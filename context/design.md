@@ -372,6 +372,26 @@ So we never enable it. list_analyzers / configure_analyzer report a warning on E
 programs, and run_auto_analysis reports it when the analyzer ran (one-shot, or enabled
 in full analysis). undo reverts a run.
 
+## Library linking (import_directory)
+
+Measured on 12.2 (2026-12-01; xz and its liblzma.so.5 copied into one directory):
+
+| Fact | Consequence |
+|---|---|
+| The ELF loader links a library at import only if it is already in the project ("Link Existing Project Libraries", default on): library first, linked; program first, not. | Linking is a pass over the whole project after all imports, and every import_directory run repeats it, so files added later link too. |
+| "Load Libraries From Disk" searches `.`, `/bin`, `/lib`, `/usr/lib`, ... (`LibrarySearchPathManager`) and imported the host's `libc.so.6` beside the program. | Never used: only files under the directory are imported, and links point only at them. libc stays `unresolved` unless it is in the tree. |
+| Ghidra stores no SONAME; a program is named after its file, while trees install `liblzma.so.5 -> liblzma.so.5.4.5`. | Each imported program records the names it answers to (symlink names in the tree, DT_SONAME read with `ElfHeader`, same API on 12.0.3) in the Program Information option `ghidra-mcp-next Library Names`. `DomainFile.getMetadata()` returns it without opening the program, so the name index costs no program opens. |
+| A loader that accepts only raw bytes (`BinaryLoader`) takes any file. | Such files are skipped ("no loader recognises it") unless `language` is given; archives and empty files are skipped by name and size. |
+| An export with only an ordinal (`.def` `NONAME`) gets a default `EXT_<addr>` label and no `Ordinal_N`; a named export gets both its name and `Ordinal_N` (12.0.3 and 12.2, `tests/live/fixtures/pelink`). | resolve_import falls back to the PE export directory, parsed from the loaded image (`PortableExecutable` over `MemoryByteProvider`, `processDataDirectories`), for names and ordinals no symbol answers to. |
+| PE import names are upper case (`PELIB.DLL`) while files are not; ELF names are case-sensitive. | PE programs match case-insensitively. Several candidates narrow to the one in the program's own folder; still several is `ambiguous`, none is `unresolved`. |
+
+The link pass opens one program at a time. A program another database of the project
+has open is linked in memory and left unsaved (`unsaved`), since that database may hold
+unsaved work. import_directory runs in the project's worker (`call_on_host`): the live
+one when any database of the project is open (so it never meets the lock), else a
+worker started for the call. resolve_import reads the library's saved state, or its
+live program when it is open in the same worker (and names that database).
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a

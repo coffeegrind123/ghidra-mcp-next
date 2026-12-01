@@ -220,7 +220,17 @@ reusable `live.yml`, takes the JDK from the release's `application.java.min`, an
 when ci.yml's matrix already has that version (dfde34d; the forced run 46607071996
 passed on 12.2).
 
-MAYBE: bulk directory import (only with library linking).
+PORT done (2026-12-01): bulk directory import together with library linking. Their
+importer walks a directory and imports each file into project folders; it links nothing.
+Ours, `import_directory`, also links every program's libraries to the project's programs
+(file name, symlink name or ELF SONAME; PE case-insensitively), never loads the host's
+libraries (Ghidra's "Load Libraries From Disk" pulled in `/lib/x86_64-linux-gnu/libc.so.6`),
+and reruns the link pass over the whole project (Ghidra links only libraries imported
+before the program). `resolve_import` follows an import into the library's export;
+`link_library` sets a link; `list_imports` shows `library_program`. Measured facts in
+design.md "Library linking". Found while measuring: two programs of one project could
+not be open at once (one worker per database, each locking the project); databases of
+a project now share a worker (design.md "Project lock").
 
 MAYBE measured and fixed: real-process SIGINT with stdin open. Ctrl-C lost unsaved edits
 and the supervisor never exited; now it saves every database and exits 130

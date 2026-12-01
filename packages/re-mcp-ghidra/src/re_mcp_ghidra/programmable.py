@@ -78,6 +78,8 @@ NOT_IN_TRANSACTION = frozenset(
         # Version Tracking sessions join/leave the program's transaction manager.
         "_vt_open",
         "close_version_track",
+        # Imports into the project and saves its programs itself.
+        "_import_directory",
     }
 )
 
