@@ -223,6 +223,7 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["regvalue"] = await _register_value_cases(
             rec, db, exclude={first["start"], second["start"]}
         )
+        out["sdo"] = await _struct_data_option_cases(rec, db, first)
 
         out["save"] = await rec("save_database", database=db, comment="live test")
         await rec("close_database", database=db)
@@ -817,6 +818,49 @@ return {
     "enum_after_alias": attempt("delete_enum", name="ProbeEnum"),
 }
 """
+
+
+# A packed structure computes its own size, so resize_struct must refuse it.
+PACKED_STRUCT = """
+from ghidra.program.model.data import (
+    CategoryPath, DataTypeConflictHandler, IntegerDataType, StructureDataType,
+)
+s = StructureDataType(CategoryPath.ROOT, "PackedProbe", 0)
+s.setPackingEnabled(True)
+s.add(IntegerDataType.dataType, "a", None)
+program.getDataTypeManager().addDataType(s, DataTypeConflictHandler.REPLACE_HANDLER)
+return 1
+"""
+
+
+async def _struct_data_option_cases(rec: Recorder, db: str, first: dict) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    await rec.tool("create_structure", name="Resizable", size=8)
+    await rec.tool(
+        "add_struct_member", struct_name="Resizable", member_name="a", member_type="int", offset=0
+    )
+    out["far"] = await rec.tool(
+        "add_struct_member",
+        struct_name="Resizable",
+        member_name="far",
+        member_type="int",
+        offset=16,
+    )
+    out["after_far"] = await rec.tool("get_structure", name="Resizable")
+    out["grow"] = await rec.tool("resize_struct", struct_name="Resizable", size=32)
+    out["shrink_refused"] = await rec.tool("resize_struct", struct_name="Resizable", size=8)
+    out["shrink_forced"] = await rec.tool(
+        "resize_struct", struct_name="Resizable", size=8, force=True
+    )
+    out["after_shrink"] = await rec.tool("get_structure", name="Resizable")
+    out["clip_forced"] = await rec.tool(
+        "resize_struct", struct_name="Resizable", size=2, force=True
+    )
+    await rec.tool("create_structure", name="UnionProbe", is_union=True)
+    out["union"] = await rec.tool("resize_struct", struct_name="UnionProbe", size=16)
+    await rec("execute", database=db, code=PACKED_STRUCT)
+    out["packed"] = await rec.tool("resize_struct", struct_name="PackedProbe", size=16)
+    return out
 
 
 async def _list_cases(rec: Recorder, second: dict) -> dict[str, Any]:
@@ -1771,3 +1815,35 @@ def test_decompile_cache_is_exact(run):
     assert x["rename_seen"] is True, "an edit must invalidate the cached decompile"
     # A cache hit skips the decompiler process entirely.
     assert x["again_ms"] < max(5.0, x["first_ms"] / 4), x
+
+
+def test_add_struct_member_past_the_end_grows(run):
+    sdo = run["sdo"]
+    assert sdo["far"]["is_error"] is False, sdo["far"]
+    assert sdo["far"]["offset"] == 16
+    assert sdo["far"]["grew_by"] == 12
+    assert sdo["after_far"]["size"] == 20
+    assert [m["name"] for m in sdo["after_far"]["members"] if m["name"] in ("a", "far")] == [
+        "a",
+        "far",
+    ]
+
+
+def test_resize_struct(run):
+    sdo = run["sdo"]
+    assert sdo["grow"]["is_error"] is False, sdo["grow"]
+    assert (sdo["grow"]["old_size"], sdo["grow"]["new_size"]) == (20, 32)
+    assert sdo["grow"]["removed"] == []
+    refused = sdo["shrink_refused"]
+    assert refused["error_type"] == "WouldRemoveMembers", refused
+    assert "far" in refused["error"]
+    forced = sdo["shrink_forced"]
+    assert forced["is_error"] is False, forced
+    assert forced["removed"] == ["far: int"]
+    assert sdo["after_shrink"]["size"] == 8
+    assert [m["name"] for m in sdo["after_shrink"]["members"] if m["name"] == "far"] == []
+    # A member the new end cuts through is removed too.
+    assert sdo["clip_forced"]["removed"] == ["a: int"], sdo["clip_forced"]
+    assert sdo["clip_forced"]["new_size"] == 2
+    assert sdo["union"]["error_type"] == "InvalidArgument", sdo["union"]
+    assert sdo["packed"]["error_type"] == "InvalidArgument", sdo["packed"]

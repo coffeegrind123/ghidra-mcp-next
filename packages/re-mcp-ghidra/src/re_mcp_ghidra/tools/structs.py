@@ -66,6 +66,9 @@ class AddStructMemberResult(BaseModel):
     replaced: list[str] = Field(
         default_factory=list, description="Members the new one replaced (name: type)."
     )
+    grew_by: int = Field(
+        default=0, description="Bytes added at the end to fit a member placed past it."
+    )
 
 
 class RetypeStructMemberResult(BaseModel):
@@ -86,6 +89,16 @@ class DeleteStructMemberResult(BaseModel):
     struct_name: str
     member_name: str
     old_size: int
+
+
+class ResizeStructResult(BaseModel):
+    struct_name: str
+    old_size: int
+    new_size: int
+    removed: list[str] = Field(
+        default_factory=list,
+        description="Members (name: type) that ended past the new size and were removed.",
+    )
 
 
 class DeleteStructureResult(BaseModel):
@@ -282,7 +295,8 @@ def register(mcp: FastMCP) -> None:
             int,
             Field(
                 description="Byte offset to place the member at, replacing what is there; "
-                "-1 appends at the end. Example: 60"
+                "-1 appends at the end. An offset past the end of a structure grows it to "
+                "fit. Example: 60"
             ),
         ] = -1,
         size: Annotated[
@@ -294,15 +308,22 @@ def register(mcp: FastMCP) -> None:
 
         Use retype_struct_member or rename_struct_member to change an existing member.
         At an offset, a member starting there is replaced (named in replaced); one the
-        new member would only partly overlap is refused. Returns struct_name,
-        member_name, the actual offset, type, status "added" and replaced.
+        new member would only partly overlap is refused. A structure grows to fit a
+        member placed past its end (grew_by). Returns struct_name, member_name, the
+        actual offset, type, status "added", replaced and grew_by.
         """
+        from ghidra.program.model.data import Structure  # noqa: PLC0415
 
         dt = _resolve_struct(struct_name)
         program = session.program
 
         member_dt = _parse_data_type(member_type)
         replaced: list[str] = []
+        length = size or member_dt.getLength()
+        # replaceAtOffset refuses an offset past the end ("beyond end of structure").
+        grew_by = 0
+        if offset >= 0 and isinstance(dt, Structure):
+            grew_by = max(0, offset + length - dt.getLength())
 
         tx_id = program.startTransaction("Add struct member")
         try:
@@ -310,6 +331,8 @@ def register(mcp: FastMCP) -> None:
                 dt.add(member_dt, size or member_dt.getLength(), member_name, None)
                 actual_offset = dt.getLength() - (size or member_dt.getLength())
             else:
+                if grew_by:
+                    dt.growStructure(grew_by)
                 replaced = _defined_in(dt, offset, size or member_dt.getLength())
                 dt.replaceAtOffset(
                     offset, member_dt, size or member_dt.getLength(), member_name, None
@@ -327,6 +350,7 @@ def register(mcp: FastMCP) -> None:
             type=member_type,
             status="added",
             replaced=replaced,
+            grew_by=grew_by,
         )
 
     @mcp.tool(annotations=ANNO_MUTATE, tags={"structs"})
@@ -473,6 +497,82 @@ def register(mcp: FastMCP) -> None:
             struct_name=struct_name,
             member_name=member_name,
             old_size=member_size,
+        )
+
+    @mcp.tool(annotations=ANNO_DESTRUCTIVE, tags={"structs"})
+    @session.require_open
+    def resize_struct(
+        struct_name: Annotated[
+            str,
+            Field(description="Exact name of an existing structure. Example: 'config_t'"),
+        ],
+        size: Annotated[
+            int,
+            Field(ge=1, description="New size in bytes. Example: 64"),
+        ],
+        force: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Shrink even when members end past the new size: they are removed. "
+                    "Without it such a shrink is refused with WouldRemoveMembers listing "
+                    "them. Example: false"
+                )
+            ),
+        ] = False,
+    ) -> ResizeStructResult:
+        """Grow or shrink a structure to an exact size.
+
+        Growing adds undefined bytes at the end. Shrinking removes the members that
+        end past the new size, so it is refused unless force. Unions and packed
+        structures size themselves and are refused. Returns struct_name, old_size,
+        new_size and removed (name: type of each removed member).
+        """
+        from ghidra.program.model.data import Structure  # noqa: PLC0415
+
+        dt = _resolve_struct(struct_name)
+        if not isinstance(dt, Structure):
+            raise GhidraError(
+                f"{struct_name} is a union; its size is its largest member's.",
+                error_type="InvalidArgument",
+            )
+        if dt.isPackingEnabled():
+            raise GhidraError(
+                f"{struct_name} is packed and computes its own size; add or remove "
+                "members instead.",
+                error_type="InvalidArgument",
+            )
+
+        old_size = dt.getLength()
+        removed = [
+            f"{c.getFieldName() or f'field_{c.getOffset():#x}'}: {c.getDataType().getName()}"
+            for c in dt.getDefinedComponents()
+            if c.getOffset() + c.getLength() > size
+        ]
+        if removed and not force:
+            raise GhidraError(
+                f"Shrinking {struct_name} to {size} bytes removes {', '.join(removed)}; "
+                "pass force to remove them.",
+                error_type="WouldRemoveMembers",
+            )
+
+        program = session.program
+        tx_id = program.startTransaction("Resize structure")
+        try:
+            if size > old_size:
+                dt.growStructure(size - old_size)
+            elif size < old_size:
+                dt.setLength(size)
+            program.endTransaction(tx_id, True)
+        except Exception as e:
+            program.endTransaction(tx_id, False)
+            raise GhidraError(f"Failed to resize: {e}", error_type="ResizeFailed") from e
+
+        return ResizeStructResult(
+            struct_name=struct_name,
+            old_size=old_size,
+            new_size=int(dt.getLength()),
+            removed=removed,
         )
 
     @mcp.tool(annotations=ANNO_DESTRUCTIVE, tags={"structs"})
