@@ -1,0 +1,4 @@
+LIBRARY PELIB.DLL
+EXPORTS
+    pe_add
+    pe_secret @7 NONAME
