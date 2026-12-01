@@ -15,6 +15,7 @@ from typing import Annotated
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
     ANNO_READ_ONLY,
@@ -51,14 +52,13 @@ class FindDecompiledCallsResult(BaseModel):
 
 def _decompile(func):
     """Decompile a function and return (DecompileResults, HighFunction)."""
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
     program = session.program
     decomp = session.decompiler()
     decomp.openProgram(program)
 
     try:
-        results = decomp.decompileFunction(func, 60, TaskMonitor.DUMMY)
+        results = decomp.decompileFunction(func, 60, job_monitor())
         if not results.decompileCompleted():
             error_msg = results.getErrorMessage() or "Decompilation failed"
             raise GhidraError(error_msg, error_type="DecompilationFailed")

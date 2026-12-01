@@ -23,6 +23,7 @@ from typing import Annotated, Any, Literal
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
     ANNO_MUTATE,
@@ -100,7 +101,6 @@ def _is_default(func) -> bool:
 
 def _hash(func, algorithm: str) -> tuple[str | None, int]:
     """(hex hash or None if too small, code units hashed)."""
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
     if algorithm.startswith("fid_"):
         quad = _fid_service().hashFunction(func)
@@ -123,7 +123,7 @@ def _hash(func, algorithm: str) -> tuple[str | None, int]:
     units = sum(1 for _ in session.program.getListing().getInstructions(func.getBody(), True))
     if units == 0:
         return None, 0
-    return f"{int(hasher.hash(func, TaskMonitor.DUMMY)) & 0xFFFFFFFFFFFFFFFF:016x}", units
+    return f"{int(hasher.hash(func, job_monitor())) & 0xFFFFFFFFFFFFFFFF:016x}", units
 
 
 _FID = None
@@ -547,8 +547,6 @@ def register(mcp: FastMCP) -> None:
         """Internal: per-function size, callee identities and body digest (diff_programs)."""
         import hashlib  # noqa: PLC0415
 
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
-
         mem = session.program.getMemory()
         items = []
         for address in addresses:
@@ -557,7 +555,7 @@ def register(mcp: FastMCP) -> None:
             fact = {
                 "address": format_address(func.getEntryPoint().getOffset()),
                 "size": int(body.getNumAddresses()),
-                "callees": [_callee_fact(c) for c in func.getCalledFunctions(TaskMonitor.DUMMY)],
+                "callees": [_callee_fact(c) for c in func.getCalledFunctions(job_monitor())],
             }
             if body_bytes:
                 digest = hashlib.sha256()
@@ -678,8 +676,6 @@ def function_signature(func) -> dict[str, Any]:
     """The feature vector match_functions(algorithm="fuzzy") scores."""
     import hashlib  # noqa: PLC0415
 
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
-
     from re_mcp_ghidra.tools.program_analysis import _blocks, _normalised  # noqa: PLC0415
 
     program = session.program
@@ -717,7 +713,7 @@ def function_signature(func) -> dict[str, Any]:
             ):
                 constants.add(value)
 
-    callees = sorted(_callee_identity(c) for c in func.getCalledFunctions(TaskMonitor.DUMMY))
+    callees = sorted(_callee_identity(c) for c in func.getCalledFunctions(job_monitor()))
     return {
         "address": format_address(func.getEntryPoint().getOffset()),
         "name": str(func.getName()),

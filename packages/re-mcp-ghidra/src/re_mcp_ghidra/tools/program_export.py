@@ -32,6 +32,7 @@ from typing import Annotated, Literal
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import ANNO_DESTRUCTIVE, resolve_function
 from re_mcp_ghidra.session import session
@@ -114,12 +115,11 @@ def _address_set(program, functions: list[str]):
 
 
 def _run_exporter(fmt: str, program, target: str, addr_set) -> None:
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
     from java.io import File  # noqa: PLC0415
 
     exporter = _exporter(fmt)
     try:
-        ok = exporter.export(File(target), program, addr_set, TaskMonitor.DUMMY)
+        ok = exporter.export(File(target), program, addr_set, job_monitor())
     except Exception as e:
         raise GhidraError(f"{fmt} export failed: {e}", error_type="ExportFailed") from e
     log = str(exporter.getMessageLog()).strip()

@@ -35,6 +35,11 @@ log = logging.getLogger(__name__)
 _main_executor: concurrent.futures.Executor | None = None
 
 
+def main_executor() -> concurrent.futures.Executor | None:
+    """The main-thread executor set by the worker, or None (tests, standalone)."""
+    return _main_executor
+
+
 def set_main_executor(executor: concurrent.futures.Executor) -> None:
     """Set the executor that dispatches work to the main (backend) thread."""
     global _main_executor  # noqa: PLW0603

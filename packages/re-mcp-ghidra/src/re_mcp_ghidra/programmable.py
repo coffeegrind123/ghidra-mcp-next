@@ -38,6 +38,7 @@ from typing import Any
 from pydantic import BaseModel, validate_call
 from pydantic import ValidationError as PydanticValidationError
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.session import session
 
@@ -488,7 +489,6 @@ def _decompile(target: Any, timeout_s: int = 60) -> str:
 
 
 def _globals(stdout: io.StringIO) -> dict[str, Any]:
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
     program = session.program
     flat = session.flat_api
@@ -502,7 +502,8 @@ def _globals(stdout: io.StringIO) -> dict[str, Any]:
         "program": program,
         "currentProgram": program,
         "flat": flat,
-        "monitor": TaskMonitor.DUMMY,
+        # Cancelled with the job: monitor.checkCancelled() in loops stops early.
+        "monitor": job_monitor(),
         "toAddr": flat.toAddr,
         "decompile": _decompile,
         "tools": _Tools(),
@@ -517,12 +518,19 @@ def _deadline(seconds: float, filename: str = "<execute>"):
 
     Checked on every Python line (trace hook), so a single long-running Java
     call can overrun the deadline; it is interrupted at the next Python line.
+    A cancel of the job (re_mcp_ghidra.cancel) raises Cancelled the same way.
+    Only lines of *filename* are traced, so our own code (transaction
+    bookkeeping, finally blocks) is never interrupted.
     """
+    from re_mcp_ghidra import cancel  # noqa: PLC0415
+
     end = time.monotonic() + seconds
 
     def tracer(frame, event, arg):
-        if event == "line" and time.monotonic() > end:
-            raise TimeoutError(f"execute timed out after {seconds:g}s")
+        if event == "line":
+            cancel.check()
+            if time.monotonic() > end:
+                raise TimeoutError(f"execute timed out after {seconds:g}s")
         return tracer
 
     def global_tracer(frame, event, arg):

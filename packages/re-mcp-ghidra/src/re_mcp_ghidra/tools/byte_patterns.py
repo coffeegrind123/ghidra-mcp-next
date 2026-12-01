@@ -23,6 +23,7 @@ from typing import Annotated
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import ANNO_READ_ONLY, Address, format_address, resolve_address
 from re_mcp_ghidra.session import session
@@ -67,12 +68,11 @@ def _variable_bytes(insn, relocated: set[int]) -> list[bool]:
 
 
 def _matches(memory, data: bytes, mask: bytes, limit: int) -> list:
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
     found = []
     where = memory.getMinAddress()
     while where is not None and len(found) < limit:
-        hit = memory.findBytes(where, data, mask, True, TaskMonitor.DUMMY)
+        hit = memory.findBytes(where, data, mask, True, job_monitor())
         if hit is None:
             break
         found.append(hit)

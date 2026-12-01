@@ -17,6 +17,7 @@ from typing import Annotated
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
     ANNO_READ_ONLY,
@@ -69,7 +70,6 @@ def register(mcp: FastMCP) -> None:
         )
         from ghidra.program.model.block import BasicBlockModel  # noqa: PLC0415
         from ghidra.program.util import SymbolicPropogator  # noqa: PLC0415
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
         program = session.program
         addr = resolve_address(address)
@@ -102,9 +102,9 @@ def register(mcp: FastMCP) -> None:
             )
 
         propagator = SymbolicPropogator(program)
-        evaluator = ConstantPropagationContextEvaluator(TaskMonitor.DUMMY, True)
+        evaluator = ConstantPropagationContextEvaluator(job_monitor(), True)
         propagator.flowConstants(
-            func.getEntryPoint(), func.getBody(), evaluator, False, TaskMonitor.DUMMY
+            func.getEntryPoint(), func.getBody(), evaluator, False, job_monitor()
         )
         value = propagator.getRegisterValue(addr, reg)
         if value is None:

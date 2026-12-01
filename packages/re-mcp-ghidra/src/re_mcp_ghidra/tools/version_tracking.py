@@ -49,6 +49,7 @@ from pydantic import Field
 from re_mcp.helpers import format_address, paginate, parse_address
 
 from re_mcp_ghidra import project_paths
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import ANNO_MUTATE, ANNO_READ_ONLY
 from re_mcp_ghidra.session import session
@@ -342,10 +343,10 @@ def _body(program, addr):
 
 
 def _monitor(timeout_s: int):
-    from ghidra.util.task import TaskMonitor, TimeoutTaskMonitor  # noqa: PLC0415
+    from ghidra.util.task import TimeoutTaskMonitor  # noqa: PLC0415
     from java.util.concurrent import TimeUnit  # noqa: PLC0415
 
-    return TimeoutTaskMonitor.timeoutIn(timeout_s, TimeUnit.SECONDS, TaskMonitor.DUMMY)
+    return TimeoutTaskMonitor.timeoutIn(timeout_s, TimeUnit.SECONDS, job_monitor())
 
 
 def correlate(

@@ -27,6 +27,7 @@ from typing import Annotated
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import ANNO_MUTATE, format_address, resolve_function
 from re_mcp_ghidra.session import session
@@ -187,7 +188,6 @@ def register(mcp: FastMCP) -> None:
         from ghidra.program.model.address import AddressSet  # noqa: PLC0415
         from ghidra.program.model.data import FileDataTypeManager  # noqa: PLC0415
         from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
         from java.io import File  # noqa: PLC0415
         from java.util import ArrayList  # noqa: PLC0415
 
@@ -219,7 +219,7 @@ def register(mcp: FastMCP) -> None:
             cmd = ApplyFunctionDataTypesCmd(
                 managers, address_set, SourceType.IMPORTED, replace, False
             )
-            if not cmd.applyTo(program, TaskMonitor.DUMMY):
+            if not cmd.applyTo(program, job_monitor()):
                 raise GhidraError(
                     f"Applying signatures failed: {cmd.getStatusMsg()}", "ApplyFailed"
                 )

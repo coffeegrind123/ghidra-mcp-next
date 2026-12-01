@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.helpers import (
     ANNO_READ_ONLY,
     Address,
@@ -250,7 +251,6 @@ def register(mcp: FastMCP) -> None:
         {name, address, callers, callees, node_count, truncated}; nodes nest
         callers/callees to depth.
         """
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
         from re_mcp_ghidra.helpers import resolve_function  # noqa: PLC0415
         from re_mcp_ghidra.tools.program_analysis import _resolve_thunk  # noqa: PLC0415
@@ -266,14 +266,14 @@ def register(mcp: FastMCP) -> None:
         def callers_of(func):
             seen = {}
             for f in [func, *thunks_of.get(_key(func), [])]:
-                for raw in f.getCallingFunctions(TaskMonitor.DUMMY):
+                for raw in f.getCallingFunctions(job_monitor()):
                     c = _resolve_thunk(raw)
                     seen.setdefault(_key(c), c)
             return sorted(seen.values(), key=_order)
 
         def callees_of(func):
             seen = {}
-            for raw in func.getCalledFunctions(TaskMonitor.DUMMY):
+            for raw in func.getCalledFunctions(job_monitor()):
                 c = _resolve_thunk(raw)
                 seen.setdefault(_key(c), c)
             return sorted(seen.values(), key=_order)
@@ -335,7 +335,6 @@ def register(mcp: FastMCP) -> None:
         Use to find the dispatcher or routine tying several functions together.
         Calls through thunks count. Returns {items: [{address, name}], total}.
         """
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
         from re_mcp_ghidra.helpers import resolve_function  # noqa: PLC0415
         from re_mcp_ghidra.tools.program_analysis import _resolve_thunk  # noqa: PLC0415
@@ -350,7 +349,7 @@ def register(mcp: FastMCP) -> None:
                 continue
             key = _key(func)
             funcs[key] = func
-            for called in func.getCalledFunctions(TaskMonitor.DUMMY):
+            for called in func.getCalledFunctions(job_monitor()):
                 reverse.setdefault(_key(_resolve_thunk(called)), set()).add(key)
 
         def up(key: str) -> set[str]:

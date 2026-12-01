@@ -230,6 +230,9 @@ def main():
         finally:
             executor.shutdown()
 
+    from re_mcp_ghidra.cancel import install_signal_handler  # noqa: PLC0415
+
+    install_signal_handler()
     _start_stall_watchdog(executor)
     mcp_thread = threading.Thread(target=_run_mcp, daemon=True, name="mcp-server")
     mcp_thread.start()

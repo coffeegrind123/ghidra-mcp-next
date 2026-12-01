@@ -29,6 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.session import session
 
 log = logging.getLogger(__name__)
@@ -77,14 +78,13 @@ def _result(res, extract: Callable[[Any], Any]) -> Decompiled:
 
 
 def _sequential(funcs: list, timeout_s: int, extract) -> dict[int, Decompiled]:
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
     decomp = session.decompiler()
     out: dict[int, Decompiled] = {}
     for func in funcs:
         try:
             out[func.getEntryPoint().getOffset()] = _result(
-                decomp.decompileFunction(func, timeout_s, TaskMonitor.DUMMY), extract
+                decomp.decompileFunction(func, timeout_s, job_monitor()), extract
             )
         except Exception as exc:
             out[func.getEntryPoint().getOffset()] = Decompiled(None, str(exc))
@@ -105,7 +105,6 @@ def decompile_many(
 
     from generic.concurrent import GThreadPool  # noqa: PLC0415
     from ghidra.app.decompiler.parallel import ParallelDecompiler  # noqa: PLC0415
-    from ghidra.util.task import TaskMonitor  # noqa: PLC0415
     from java.lang import Thread  # noqa: PLC0415
     from java.util import ArrayList  # noqa: PLC0415
     from jpype import JImplements, JOverride  # noqa: PLC0415
@@ -144,7 +143,7 @@ def decompile_many(
     for func in funcs:
         batch.add(func)
     try:
-        ParallelDecompiler.decompileFunctions(_Callback(), batch, TaskMonitor.DUMMY)
+        ParallelDecompiler.decompileFunctions(_Callback(), batch, job_monitor())
     finally:
         for iface in ifaces.values():
             iface.dispose()

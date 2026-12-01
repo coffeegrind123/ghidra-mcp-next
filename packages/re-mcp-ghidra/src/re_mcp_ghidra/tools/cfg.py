@@ -9,6 +9,7 @@ from __future__ import annotations
 from fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.helpers import (
     ANNO_READ_ONLY,
     Address,
@@ -69,7 +70,6 @@ def register(mcp: FastMCP) -> None:
             address: Address or name of the function.
         """
         from ghidra.program.model.block import BasicBlockModel  # noqa: PLC0415
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
         func = resolve_function(address)
         program = session.program
@@ -79,7 +79,7 @@ def register(mcp: FastMCP) -> None:
 
         # Collect all blocks in the function
         blocks = []
-        block_iter = block_model.getCodeBlocksContaining(body, TaskMonitor.DUMMY)
+        block_iter = block_model.getCodeBlocksContaining(body, job_monitor())
         while block_iter.hasNext():
             block = block_iter.next()
             block_start = block.getMinAddress().getOffset()
@@ -88,7 +88,7 @@ def register(mcp: FastMCP) -> None:
 
             # Get successors
             succs = []
-            succ_iter = block.getDestinations(TaskMonitor.DUMMY)
+            succ_iter = block.getDestinations(job_monitor())
             while succ_iter.hasNext():
                 ref = succ_iter.next()
                 dest = ref.getDestinationBlock()
@@ -97,7 +97,7 @@ def register(mcp: FastMCP) -> None:
 
             # Get predecessors
             preds = []
-            pred_iter = block.getSources(TaskMonitor.DUMMY)
+            pred_iter = block.getSources(job_monitor())
             while pred_iter.hasNext():
                 ref = pred_iter.next()
                 src = ref.getSourceBlock()
@@ -135,7 +135,6 @@ def register(mcp: FastMCP) -> None:
             address: Address or name of the function.
         """
         from ghidra.program.model.block import BasicBlockModel  # noqa: PLC0415
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
         func = resolve_function(address)
         program = session.program
@@ -144,12 +143,12 @@ def register(mcp: FastMCP) -> None:
         body = func.getBody()
 
         edges = []
-        block_iter = block_model.getCodeBlocksContaining(body, TaskMonitor.DUMMY)
+        block_iter = block_model.getCodeBlocksContaining(body, job_monitor())
         while block_iter.hasNext():
             block = block_iter.next()
             src = format_address(block.getMinAddress().getOffset())
 
-            succ_iter = block.getDestinations(TaskMonitor.DUMMY)
+            succ_iter = block.getDestinations(job_monitor())
             while succ_iter.hasNext():
                 ref = succ_iter.next()
                 dest = ref.getDestinationBlock()

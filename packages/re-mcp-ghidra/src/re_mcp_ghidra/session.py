@@ -690,14 +690,18 @@ session = _CurrentSession()
 
 
 def analysis_monitor(timeout_s: float):
-    """A TaskMonitor that cancels itself after *timeout_s* (0: never)."""
-    from ghidra.util.task import TaskMonitor, TimeoutTaskMonitor  # noqa: PLC0415
+    """A TaskMonitor that cancels itself after *timeout_s* (0: never), and with the job."""
+    from ghidra.util.task import TimeoutTaskMonitor  # noqa: PLC0415
     from java.util.concurrent import TimeUnit  # noqa: PLC0415
 
+    from re_mcp_ghidra import cancel  # noqa: PLC0415
+
     if timeout_s <= 0:
-        return TaskMonitor.DUMMY
+        return cancel.job_monitor()
     millis = max(1, round(timeout_s * 1000))
-    return TimeoutTaskMonitor.timeoutIn(millis, TimeUnit.MILLISECONDS)
+    return cancel.register(
+        TimeoutTaskMonitor.timeoutIn(millis, TimeUnit.MILLISECONDS, cancel.job_monitor())
+    )
 
 
 def timed_out(monitor) -> bool:
@@ -758,7 +762,9 @@ def analyze(program, timeout_s: float = 0.0) -> dict:
                 program.flushEvents()
                 mgr.startAnalysis(monitor, True)
         hit = timed_out(monitor)
-        if hit:
+        stopped = hit or bool(monitor.isCancelled())
+        if stopped:
+            # A deadline or a client cancel: keep what was found, do not mark analyzed.
             mgr.cancelQueuedTasks()
         else:
             GhidraProgramUtilities.markProgramAnalyzed(program)
@@ -773,8 +779,9 @@ def analyze(program, timeout_s: float = 0.0) -> dict:
     if hit:
         log.warning("Auto-analysis stopped at its %g s deadline after %.2f s", deadline, seconds)
     return {
-        "completed": not hit,
+        "completed": not stopped,
         "timed_out": hit,
+        "cancelled": stopped and not hit,
         "timeout_s": deadline,
         "seconds": seconds,
         "restored_functions": restored,

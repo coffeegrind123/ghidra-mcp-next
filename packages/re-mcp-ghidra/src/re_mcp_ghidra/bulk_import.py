@@ -28,7 +28,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 
-from re_mcp_ghidra import project_paths
+from re_mcp_ghidra import cancel, project_paths
 from re_mcp_ghidra.exceptions import GhidraError
 
 log = logging.getLogger(__name__)
@@ -215,6 +215,7 @@ def import_candidates(
     data = project.getProjectData()
 
     for cand in candidates:
+        cancel.check()
         if deadline is not None and time.monotonic() > deadline:
             failed.append({"path": cand.path, "reason": "not attempted: time limit reached"})
             continue
@@ -343,6 +344,7 @@ def link_project(project, held: dict[str, object]) -> dict:
     }
     data = project.getProjectData()
     for df in files:
+        cancel.check()
         path = str(df.getPathname())
         consumer = None
         program = held.get(path)
