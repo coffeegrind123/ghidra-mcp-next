@@ -38,3 +38,30 @@ jobs:
             tests/live/fixtures/pdb/pdbfix.exe
             tests/live/fixtures/pdb/pdbfix.pdb
             tests/live/fixtures/pdb/other.pdb
+
+  pelink:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build a PE DLL and an EXE that imports it (no C runtime)
+        working-directory: tests/live/fixtures/pelink
+        run: |
+          set -eux
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          LINK=$(ls /usr/bin/lld-link* 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$LINK" ]; then sudo apt-get update && sudo apt-get install -y lld; LINK=$(ls /usr/bin/lld-link* | sort -V | tail -1); fi
+          CFLAGS="--target=x86_64-pc-windows-msvc -O1 -fno-stack-protector -mno-stack-arg-probe -ffreestanding"
+          "$CC" $CFLAGS -c pelib.c -o pelib.obj
+          "$LINK" /dll /noentry /nodefaultlib /Brepro /def:pelib.def /implib:pelib.lib \
+            /out:pelib.dll pelib.obj
+          "$CC" $CFLAGS -c peapp.c -o peapp.obj
+          "$LINK" /entry:pe_app_entry /subsystem:console /nodefaultlib /Brepro \
+            /out:peapp.exe peapp.obj pelib.lib
+          sha256sum *.dll *.exe
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pelink-fixture
+          path: |
+            tests/live/fixtures/pelink/pelib.dll
+            tests/live/fixtures/pelink/peapp.exe
