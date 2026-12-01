@@ -1092,6 +1092,9 @@ async def _low_level_cases(rec: Recorder, db: str, exclude: set[str]) -> dict[st
         options={option["name"]: not option["value"]},
     )
     out["one_time"] = await rec.tool("run_auto_analysis", analyzers=[pick["name"]])
+    # The sample is an ELF: Parameter ID warns both when listed and when run.
+    out["param_id_run"] = await rec.tool("run_auto_analysis", analyzers=["Decompiler Parameter ID"])
+    out["param_id_undo"] = await rec.tool("undo")
 
     found = await rec(
         "execute",
@@ -1603,6 +1606,18 @@ def test_run_selected_analyzer(run):
     one = run["low"]["one_time"]
     assert one["is_error"] is False, one
     assert one["analyzers"] == [run["low"]["analyzer_pick"]["name"]]
+    if one["analyzers"] != ["Decompiler Parameter ID"]:
+        assert one["warnings"] == []
+
+
+def test_parameter_id_warns_on_elf(run):
+    low = run["low"]
+    listed = next(a for a in low["analyzers"]["items"] if a["name"] == "Decompiler Parameter ID")
+    assert len(listed["warnings"]) == 1 and "14 or more parameters" in listed["warnings"][0]
+    ran = low["param_id_run"]
+    assert ran["is_error"] is False, ran
+    assert ran["warnings"] == listed["warnings"]
+    assert low["param_id_undo"]["is_error"] is False, low["param_id_undo"]
 
 
 def test_flow_override_set_and_cleared(run):

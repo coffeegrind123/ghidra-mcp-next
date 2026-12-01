@@ -38,6 +38,10 @@ class AnalyzerInfo(BaseModel):
     one_time_supported: bool = Field(description="Can run alone via run_auto_analysis.")
     description: str = Field(description="What it does.")
     options: list[AnalyzerOption] = Field(description="Its settings.")
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Measured problems with running this analyzer on this program.",
+    )
 
 
 class AnalyzerList(BaseModel):
@@ -77,6 +81,31 @@ def _plain(value: Any, kind: str) -> Any:
     return str(value)
 
 
+PARAM_ID = "Decompiler Parameter ID"
+
+# Measured on Ghidra 12.2 with stock pyghidra (no ghidra-mcp-next code), stripped
+# x86-64 libsqlite3 3.46.1 against its DWARF: the whole-program pass commits every
+# argument register (RDI..R9 plus XMM0..7) to 1,378 of 2,765 functions, and the bad
+# prototypes spread to callers bottom-up. The same command on one function alone was
+# right. Ghidra enables the analyzer by default only for small PE files.
+PARAM_ID_ELF_WARNING = (
+    "Decompiler Parameter ID over a whole ELF program is known to commit wrong "
+    "prototypes: on an x86-64 ELF (Ghidra 12.2) it gave 1,378 of 2,765 functions 14 or "
+    "more parameters (every argument register), and call sites with the right argument "
+    "count fell from 84% to 37%. Without it, decompile_function infers parameter counts "
+    "itself (90% right on the same binary). undo reverts a run."
+)
+
+
+def analyzer_warnings(name: str, program) -> list[str]:
+    """Measured problems with running *name* over *program* (design.md "Decompiler Parameter ID")."""
+    from ghidra.app.util.opinion import ElfLoader  # noqa: PLC0415
+
+    if name == PARAM_ID and program.getExecutableFormat() == ElfLoader.ELF_NAME:
+        return [PARAM_ID_ELF_WARNING]
+    return []
+
+
 def analyzer_info(name: str) -> AnalyzerInfo:
     mgr = manager()
     analyzer = mgr.getAnalyzer(name)
@@ -111,6 +140,7 @@ def analyzer_info(name: str) -> AnalyzerInfo:
         one_time_supported=bool(analyzer.supportsOneTimeAnalysis()),
         description=str(analyzer.getDescription() or ""),
         options=sorted(sub, key=lambda o: o.name),
+        warnings=analyzer_warnings(name, session.program),
     )
 
 
@@ -195,7 +225,8 @@ def register(mcp: FastMCP) -> None:
         Use to stop a slow or harmful analyzer, or tune one, before
         run_auto_analysis. Saved with the database. Fails with NotFound for an
         unknown analyzer or option. Returns the analyzer's updated record (as
-        list_analyzers).
+        list_analyzers), with warnings for measured problems (e.g. Decompiler
+        Parameter ID on ELF).
         """
         info = analyzer_info(name)
         opts = _options()

@@ -327,6 +327,32 @@ fails, leaving the database open with its changes; the worker keeps a program wh
 save failed; `_shutdown_worker` reads the result, returns `saved`/`error` and logs
 failures at ERROR (shutdown and disconnect have no caller to tell).
 
+## Decompiler Parameter ID
+
+pyghidra-mcp turns this analyzer on for programs with more than 1,000 functions. Ghidra
+enables it by default only for PE files under MEDIUM_SIZE_PROGRAM. We measured it on
+stripped Debian libsqlite3 3.46.1 (x86-64 ELF, Ghidra 12.2), scoring against the
+dbgsym's DWARF prototypes over 2,703 functions:
+
+| | off (default) | on |
+|---|---|---|
+| analysis time | 64.7 s | 109.9 s |
+| decompiler-shown parameter count exact | 90.5% | 44.1% (1,420 over) |
+| call sites with the right argument count | 84.5% | 37.1% |
+
+With it on, 1,206 functions get exactly 14 parameters, XMM0..7 then RDI..R9 (e.g.
+`renameParseCleanup`, one pointer in RDI). Stock pyghidra with none of our code
+reproduces the same histogram and the same signature. `DecompilerParameterIdCmd` on that
+one function after normal analysis is right (1 parameter). Over every function it is
+wrong, and "Commit Data Types" off (the HighParamID path) gives the identical
+histogram. The pass is bottom-up over the call graph, so one all-register callee makes
+every caller that does not set those registers take them as inputs. No upstream issue
+matches (searched 2026-12-01).
+
+So we never enable it. list_analyzers / configure_analyzer report a warning on ELF
+programs, and run_auto_analysis reports it when the analyzer ran (one-shot, or enabled
+in full analysis). undo reverts a run.
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a
