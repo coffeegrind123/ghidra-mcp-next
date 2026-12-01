@@ -49,6 +49,22 @@ class AnalysisRun(BaseModel):
             "analysis leaves the program unmarked as analyzed."
         )
     )
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Measured problems with an analyzer that ran (see list_analyzers).",
+    )
+
+
+def _enabled(program, name: str) -> bool:
+    """Whether full auto-analysis will run analyzer *name* on *program*."""
+    from ghidra.app.plugin.core.analysis import AutoAnalysisManager  # noqa: PLC0415
+    from ghidra.program.model.listing import Program  # noqa: PLC0415
+
+    analyzer = AutoAnalysisManager.getAnalysisManager(program).getAnalyzer(name)
+    if analyzer is None:
+        return False
+    default = bool(analyzer.getDefaultEnablement(program))
+    return bool(program.getOptions(Program.ANALYSIS_PROPERTIES).getBoolean(name, default))
 
 
 def _run_selected(program, names: list[str], timeout_s: float) -> bool:
@@ -192,9 +208,13 @@ def register(mcp: FastMCP) -> None:
         one-time runs (list_analyzers: one_time_supported). It blocks this
         database until done, which takes minutes on large binaries; timeout_s
         bounds it. Returns {functions_before, functions_after, seconds, analyzers,
-        completed}.
+        completed, warnings}.
         """
+        from re_mcp_ghidra.tools.analyzers import PARAM_ID, analyzer_warnings  # noqa: PLC0415
+
         program = session.program
+        ran = list(analyzers) if analyzers else [PARAM_ID] if _enabled(program, PARAM_ID) else []
+        warnings = [w for name in ran for w in analyzer_warnings(name, program)]
         before = program.getFunctionManager().getFunctionCount()
         start = time.monotonic()
         if analyzers:
@@ -207,6 +227,7 @@ def register(mcp: FastMCP) -> None:
             seconds=round(time.monotonic() - start, 2),
             analyzers=list(analyzers),
             completed=completed,
+            warnings=warnings,
         )
 
     @mcp.tool(annotations=ANNO_READ_ONLY, tags={"analysis"})

@@ -206,8 +206,16 @@ model is wrong for it, not only Chroma. A code embedding model would be a differ
 proposal, and it would need its own measurement. Script and queries are in
 `context/measure/semantic/`.
 
-MAYBE: bulk directory import (only with library linking), Decompiler Parameter ID for
-large programs, a scheduled latest-Ghidra CI job.
+SKIP after measurement, and a warning added: Decompiler Parameter ID for large programs.
+On stripped x86-64 libsqlite3 (Ghidra 12.2) it took analysis from 64.7 s to 109.9 s.
+It also made prototypes worse against DWARF: parameter counts went from 90.5% to 44.1%
+exact, and call-site argument counts from 84.5% to 37.1%. 1,206 functions got all 14
+argument registers. Stock pyghidra reproduces it, so the fault is Ghidra's
+whole-program pass (design.md "Decompiler Parameter ID"). list_analyzers,
+configure_analyzer and run_auto_analysis now warn on ELF.
+
+MAYBE: bulk directory import (only with library linking), a scheduled latest-Ghidra CI
+job.
 
 MAYBE measured and fixed: real-process SIGINT with stdin open. Ctrl-C lost unsaved edits
 and the supervisor never exited; now it saves every database and exits 130
