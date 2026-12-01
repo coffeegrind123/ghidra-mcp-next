@@ -308,6 +308,7 @@ signature and documentation.
 | `get_structure` |  | Show the full member layout of one structure or union. |
 | `list_structures` |  | List all structures and unions in the database. |
 | `rename_struct_member` |  | Rename one member of a structure or union, keeping its type and offset. |
+| `resize_struct` |  | Grow or shrink a structure to an exact size. |
 | `retype_struct_member` |  | Change the data type of one existing struct/union member, keeping its name. |
 
 ## symbols
