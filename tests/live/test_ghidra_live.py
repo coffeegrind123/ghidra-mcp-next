@@ -860,6 +860,14 @@ async def _struct_data_option_cases(rec: Recorder, db: str, first: dict) -> dict
     out["union"] = await rec.tool("resize_struct", struct_name="UnionProbe", size=16)
     await rec("execute", database=db, code=PACKED_STRUCT)
     out["packed"] = await rec.tool("resize_struct", struct_name="PackedProbe", size=16)
+
+    out["hot"] = await rec.tool("list_data_by_xrefs", limit=500)
+    out["hot_defined"] = await rec.tool("list_data_by_xrefs", include_undefined=False, limit=500)
+    out["hot_min"] = await rec.tool("list_data_by_xrefs", min_xrefs=3, limit=500)
+    out["hot_by_functions"] = await rec.tool("list_data_by_xrefs", sort_by="functions", limit=500)
+    plain = next((i for i in out["hot"]["items"] if i["field_refs"] == 0), out["hot"]["items"][0])
+    out["hot_plain"] = plain
+    out["hot_plain_xrefs"] = await rec.tool("get_xrefs_to", address=plain["address"], limit=500)
     return out
 
 
@@ -1847,3 +1855,25 @@ def test_resize_struct(run):
     assert sdo["clip_forced"]["new_size"] == 2
     assert sdo["union"]["error_type"] == "InvalidArgument", sdo["union"]
     assert sdo["packed"]["error_type"] == "InvalidArgument", sdo["packed"]
+
+
+def test_list_data_by_xrefs(run):
+    sdo = run["sdo"]
+    hot = sdo["hot"]
+    assert hot["is_error"] is False, hot
+    items = hot["items"]
+    assert items and hot["total"] >= len(items)
+    refs = [i["refs"] for i in items]
+    assert refs == sorted(refs, reverse=True)
+    assert all(i["refs"] >= 1 and i["functions"] <= i["refs"] for i in items)
+    assert all(i["field_refs"] <= i["refs"] for i in items)
+    defined = sdo["hot_defined"]
+    assert defined["items"] and all(i["defined"] for i in defined["items"])
+    assert defined["total"] <= hot["total"]
+    assert all(i["refs"] >= 3 for i in sdo["hot_min"]["items"])
+    by_funcs = [i["functions"] for i in sdo["hot_by_functions"]["items"]]
+    assert by_funcs == sorted(by_funcs, reverse=True)
+    # With no field references the count is exactly get_xrefs_to's.
+    plain = sdo["hot_plain"]
+    if plain["field_refs"] == 0:
+        assert sdo["hot_plain_xrefs"]["total"] == plain["refs"]
