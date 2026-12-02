@@ -242,7 +242,7 @@ signature and documentation.
 | `create_data` |  | Define a primitive numeric data item (or array of them) at an address. |
 | `create_function` |  | Define a function whose entry is the given address; Ghidra derives its body. |
 | `create_string` |  | Define a string data item at an address, auto-sizing to the terminator by default. |
-| `disassemble_at` |  | Disassemble the single instruction at an address, without creating a function. |
+| `disassemble_at` |  | Disassemble at an address without creating a function. |
 | `patch_bytes` |  | Overwrite raw bytes at an address with literal hex bytes (destructive). |
 | `set_operand_format` |  | Change how a numeric operand or data value is displayed (hex/dec/bin/oct/char). |
 

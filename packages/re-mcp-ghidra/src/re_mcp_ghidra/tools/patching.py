@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
     ANNO_DESTRUCTIVE,
@@ -46,13 +47,20 @@ class CreateFunctionResult(BaseModel):
     name: str = Field(description="Function name.")
     end: str = Field(description="Function end address (hex, exclusive).")
     size: int = Field(description="Function size in bytes.")
+    disassembled: int = Field(
+        default=0,
+        description="Bytes disassembled first because the entry had no instruction.",
+    )
 
 
 class MakeCodeResult(BaseModel):
     """Result of converting to code."""
 
     address: str = Field(description="Target address (hex).")
-    size: int = Field(description="Number of bytes disassembled.")
+    size: int = Field(
+        description="Bytes now code: the instruction at the address (flow 'one'), or every "
+        "byte disassembled (flow 'follow')."
+    )
     status: str = Field(description="Status message.")
 
 
@@ -124,9 +132,11 @@ def register(mcp: FastMCP) -> None:
     ) -> CreateFunctionResult:
         """Define a function whose entry is the given address; Ghidra derives its body.
 
-        Use disassemble_at to mark bytes as code without creating a function. Fails with
+        Undefined bytes at the entry are disassembled first, following the flow
+        (Ghidra's own command would make a one-byte function there). Use
+        disassemble_at to mark bytes as code without creating a function. Fails with
         CreateFailed when Ghidra cannot create one there. Returns the entry address,
-        name, end (exclusive) and size in bytes.
+        name, end (exclusive), size in bytes and disassembled.
         """
         from ghidra.app.cmd.function import CreateFunctionCmd  # noqa: PLC0415
 
@@ -135,6 +145,15 @@ def register(mcp: FastMCP) -> None:
 
         tx_id = program.startTransaction("Create function")
         try:
+            # CreateFunctionCmd never disassembles: on undefined bytes its body is
+            # the entry byte alone (CreateFunctionCmd.getFunctionBody).
+            disassembled = 0
+            if program.getListing().getInstructionAt(addr) is None:
+                try:
+                    disassembled = _disassemble(program, addr, follow=True)
+                except GhidraError:
+                    program.endTransaction(tx_id, False)
+                    raise
             cmd = CreateFunctionCmd(addr)
             success = cmd.applyTo(program)
             program.endTransaction(tx_id, success)
@@ -165,49 +184,48 @@ def register(mcp: FastMCP) -> None:
             name=func.getName(),
             end=format_address(end),
             size=int(body.getNumAddresses()),
+            disassembled=disassembled,
         )
 
     @mcp.tool(annotations=ANNO_MUTATE, tags={"modification"})
     @session.require_open
     def disassemble_at(
         address: Address,
+        flow: Annotated[
+            Literal["one", "follow"],
+            Field(
+                description=(
+                    "'one': only the instruction at the address. 'follow': keep going "
+                    "along every branch, call and fall-through, like Ghidra's Disassemble "
+                    'command, until known code or bad bytes. Example: "follow"'
+                )
+            ),
+        ] = "one",
     ) -> MakeCodeResult:
-        """Disassemble the single instruction at an address, without creating a function.
+        """Disassemble at an address without creating a function.
 
-        Use it to turn misidentified data into code or to reach unanalysed code; use
-        create_function when you also want a function boundary. Returns address, size
-        (length of the instruction now at the address, 0 if none) and status "ok".
+        Use it to turn misidentified data into code or to reach unanalysed code;
+        flow "follow" recovers a whole routine in one call. Use create_function when
+        you also want a function boundary. Returns address, size (bytes now code: the
+        instruction at the address, or everything disassembled with "follow") and
+        status "ok".
         """
-        from ghidra.app.cmd.disassemble import DisassembleCommand  # noqa: PLC0415
-        from ghidra.program.model.address import AddressSet  # noqa: PLC0415
-        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
-
         program = session.program
         addr = resolve_address(address)
 
-        addr_set = AddressSet(addr, addr)
-
         tx_id = program.startTransaction("Disassemble at address")
         try:
-            cmd = DisassembleCommand(addr_set, addr_set)
-            success = cmd.applyTo(program, TaskMonitor.DUMMY)
-            program.endTransaction(tx_id, success)
-            if not success:
-                raise GhidraError(
-                    f"Failed to disassemble at {format_address(addr.getOffset())}",
-                    error_type="CreateFailed",
-                )
+            followed = _disassemble(program, addr, follow=flow == "follow")
+            program.endTransaction(tx_id, True)
         except GhidraError:
+            program.endTransaction(tx_id, False)
             raise
         except Exception as e:
             program.endTransaction(tx_id, False)
             raise GhidraError(f"Failed to disassemble: {e}", error_type="CreateFailed") from e
 
-        # Get the resulting instruction size
-        listing = program.getListing()
-        insn = listing.getInstructionAt(addr)
-        size = insn.getLength() if insn else 0
-
+        insn = program.getListing().getInstructionAt(addr)
+        size = followed if flow == "follow" else (insn.getLength() if insn else 0)
         return MakeCodeResult(
             address=format_address(addr.getOffset()),
             size=size,
@@ -249,3 +267,22 @@ def register(mcp: FastMCP) -> None:
             size=size,
             status="ok",
         )
+
+
+def _disassemble(program, addr, follow: bool) -> int:
+    """Disassemble at *addr*, one instruction or following the flow; bytes disassembled."""
+    from ghidra.app.cmd.disassemble import DisassembleCommand  # noqa: PLC0415
+    from ghidra.program.model.address import AddressSet  # noqa: PLC0415
+
+    if follow:
+        cmd = DisassembleCommand(addr, None, True)
+    else:
+        one = AddressSet(addr, addr)
+        cmd = DisassembleCommand(one, one)
+    if not cmd.applyTo(program, job_monitor()):
+        raise GhidraError(
+            f"Failed to disassemble at {format_address(addr.getOffset())}: {cmd.getStatusMsg()}",
+            error_type="CreateFailed",
+        )
+    done = cmd.getDisassembledAddressSet()
+    return int(done.getNumAddresses()) if done is not None else 0

@@ -237,6 +237,8 @@ async def _scenario(binary: Path) -> dict[str, Any]:
             rec, db, exclude={first["start"], second["start"]}
         )
         out["sdo"] = await _struct_data_option_cases(rec, db, first)
+        out["code"] = await _code_creation_cases(rec, db, exclude={first["start"], second["start"]})
+        out["code_target"] = out["code"]["spare"]
 
         out["save"] = await rec("save_database", database=db, comment="live test")
         await rec("close_database", database=db)
@@ -916,6 +918,40 @@ async def _struct_data_option_cases(rec: Recorder, db: str, first: dict) -> dict
             "set_program_option", group="Decompiler", name="Prototype Evaluation", value=other
         )
         out["model_after"] = await rec("execute", database=db, read_only=True, code=code)
+    return out
+
+
+# Plain functions (one range, 64-400 bytes): two to tear down and rebuild, one spare.
+REBUILD_PICKS = """
+exclude = set(EXCLUDE)
+picks = []
+for f in program.getFunctionManager().getFunctions(True):
+    a = "0x%x" % f.getEntryPoint().getOffset()
+    body = f.getBody()
+    if f.isThunk() or a.lower() in exclude or body.getNumAddressRanges() != 1:
+        continue
+    if 64 <= body.getNumAddresses() <= 400:
+        picks.append({"address": a, "size": int(body.getNumAddresses())})
+    if len(picks) == 3:
+        break
+return picks
+"""
+
+
+async def _code_creation_cases(rec: Recorder, db: str, exclude: set[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    code = REBUILD_PICKS.replace("EXCLUDE", repr(sorted(e.lower() for e in exclude)))
+    picks = (await rec("execute", database=db, read_only=True, code=code))["result"]
+    out["spare"] = picks.pop()["address"]
+    out["picks"] = picks
+    for pick in picks:
+        await rec.tool("delete_function", address=pick["address"])
+        await rec.tool("clear_code_units", address=pick["address"], size=pick["size"])
+    first, second = picks
+    # On undefined bytes create_function used to make a one-byte placeholder.
+    out["created"] = await rec.tool("create_function", address=first["address"])
+    out["followed"] = await rec.tool("disassemble_at", address=second["address"], flow="follow")
+    out["created_after_follow"] = await rec.tool("create_function", address=second["address"])
     return out
 
 
@@ -1964,3 +2000,23 @@ def test_decompiler_follows_prototype_evaluation(run):
         pytest.skip("this language has one calling convention")
     assert sdo["model_set"]["is_error"] is False, sdo["model_set"]
     assert sdo["model_after"]["result"] == sdo["model_other"], sdo["model_after"]
+
+
+def test_create_function_disassembles_undefined_bytes(run):
+    code = run["code"]
+    first = code["picks"][0]
+    created = code["created"]
+    assert created["is_error"] is False, created
+    assert created["size"] == first["size"], (created, first)
+    assert created["disassembled"] > 0
+
+
+def test_disassemble_at_follows_flow(run):
+    code = run["code"]
+    second = code["picks"][1]
+    followed = code["followed"]
+    assert followed["is_error"] is False, followed
+    assert followed["size"] >= second["size"], (followed, second)
+    after = code["created_after_follow"]
+    assert after["size"] == second["size"], (after, second)
+    assert after["disassembled"] == 0
