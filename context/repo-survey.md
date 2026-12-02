@@ -299,3 +299,119 @@ reproduced on our stack: 600 cancels timed around call latency on supervisor too
 cancelling a running worker `execute` (the worker kept answering). Repro scripts in
 `context/measure/cancel/`. Re-run them if a client reports a dropped server after an
 interrupt.
+
+## mrphrazer/ghidra-headless-mcp (GPL-2.0, ideas only)
+
+Read at 307b461cdbbedfbafb3771333f21875b745f940e (212 tools, 34 groups; their CI runs
+only against a fake Ghidra). Reimplemented from Ghidra's API, no code copied. Measured on
+12.2 (design.md "Code creation", "Names with a namespace path", "Assembler spelling").
+
+PORT done:
+- Call-site prototype override: set_call_prototype / list_call_prototypes
+  (`HighFunctionDBUtil.writeOverride`, the old `prt*` label in the function's
+  `override` namespace deleted first, as Ghidra's OverridePrototypeAction does). Live
+  test: a call's decompiled argument count goes to 5 with a 5-argument prototype.
+- Flow-following disassembly: `disassemble_at(flow="follow")`; create_function
+  disassembles first when the entry is undefined (a 104-byte function came back 2 bytes).
+- Namespace paths in names: "net::parse" was stored as one literal name in Global.
+- Short patches padded with NOPs: NOP over a 5-byte CALL left 4 undecodable bytes and
+  the decompiler stopped ("bad instruction data"). Found on the way: lowercase
+  mnemonics never assembled (x86 wants `NOP`, ARM/AArch64/MIPS want lower case), and
+  patch_instruction wrote the original spelling even when only a respelling assembled.
+- Xref operand index: `add_data_xref` put a reference from `MOV RDI,[RSI]` on operand 0
+  (the register); Ghidra's own analysis puts over 90% of data references on the memory
+  operand. Now the memory/address operand by default, or `operand_index`.
+- Source lines: list_source_files, get_source_lines, find_source_line
+  (`SourceFileManager`; design.md "Source lines").
+
+SKIP: comments outside memory (set_comment already refuses: no code unit);
+transaction begin/commit across calls (blocks saves, survives a dead client);
+`ghidra.call` (JSON-only arguments, no transaction; execute does more);
+`function.batch.run` (sequential, substring filter; decompile_functions, batch,
+execute); `decomp.writeback.params` (the Parameter ID path measured harmful);
+`patch.branch_invert` (x86/AArch64 table only); the rest is covered (list kept in the
+session's research notes: pcode, layout, external, reference, metadata, task groups).
+
+## akiselev/ghidra-cli and spellsa/ghidra-agent-cli-py (GPL-3.0, ideas only)
+
+Read at b03db36f243330130c864396eff5249cefa6a172 and
+14ff585653b0a4d4254f90e215c084528ea72689. Nothing to port as is; both are CLIs over a
+resident Ghidra. Found through them and fixed: pure reads (read_only execute,
+dry_run batch) moved the revision and emptied the decompile cache (design.md "Pure
+reads keep the revision").
+
+SKIP: `find crypto` (three patterns, the "MD5" one is not an MD5 constant),
+`find interesting` (name substrings), `diff_programs` (a stub), entry-point-only
+selectors, save after every write, idle decompiler pools (design.md "Parallel
+decompiles" measured that per-call starts are cheap).
+
+MAYBE, measurement named:
+- Read lane (reads on a pool under a read/write lock while a long call runs). Ghidra
+  12.2's `ghidra.util.Lock` is a ReentrantReadWriteLock (GP-6097), 12.0/12.1's is
+  exclusive, so concurrent reads only pay on 12.2+. Needs: per-thread session and job
+  state (session.py `_current`, cancel.py `_running`), a decompiler per reader, locked
+  scratch caches, and read_only execute without a transaction. Measure (a) how long a
+  `get_function` waits behind a 5-minute `decompile_functions` on the same database, and
+  (b) an 8-way parallel read digest against a serial control on 12.2 and 12.0.3.
+  Measured 2026-12-02, stripped libsqlite3 3.46.1 (`probe_wait.py`, `probe_readpar.py`):
+  (a) 12.2, through the server: `get_function` fired 1 s into a 24.2 s
+  `decompile_functions` (4,180 functions) waited 23.2 s and returned the moment the long
+  call did (idle: 22-33 ms). `list_databases` (supervisor only) answered in 6 ms, so the
+  supervisor stays live and only the worker's main thread queues. (b) one pyghidra
+  process, Python threads, digests identical to serial in every run. Listing walk
+  (disassemble_functions-style, 2,187-2,774 functions): serial 6.2-8.9 s; 2 threads
+  39 s (0.16x), 4 threads 95 s, 8 threads 90 s (12.2) and 119 s (12.0.3): 0.08x on both
+  versions, so it is not Ghidra's lock but GIL handoff on JPype's per-call release.
+  Decompile, one DecompInterface per thread, 400 largest functions: 3.51x on 12.2
+  (82 -> 23 s), 3.08x on 12.0.3 (95 -> 31 s); decompile_functions already gets this.
+  Verdict: a read pool for throughput is SKIP (Python-side reads get slower in
+  parallel). What is left is latency: a short read on a second thread during a long
+  call that mostly waits in Java (decompile_functions, analysis) would answer in
+  milliseconds instead of queueing, but during a Python-heavy long call (execute,
+  disassemble_functions) both would slow several-fold. Open: measure that crossover
+  before building one reader thread.
+  Crossover measured 2026-12-02 (`probe_lane.py`, same binary, one reader thread beside
+  a main-thread long call). Long calls: serial decompile of the 150 largest functions
+  (Java-bound, 68-101 s) and a listing walk of every function (Python-bound, 8.6-10 s).
+  Reader at 5 reads/s, a client's pace: get_function median 0.5-1.2 ms, one-function
+  disassembly 3.3-31 ms (idle: 0.1 ms and 1.9-2.8 ms); the long call was not slowed
+  (0.81-1.02x) on 12.2 or on 12.0.3, whose lock is exclusive: neither long call holds
+  the program lock across its whole run. Reader with no pause (worst case, 12.2):
+  short reads still median 0.1-6 ms, max 84 ms; the long call slows 1.23-1.35x
+  (Java-bound) and 2.3-2.5x (Python-bound). Verdict: PORT one reader thread for
+  latency, not a pool. Reads queued behind a long call drop from its full length
+  (23 s measured above) to milliseconds; a client reading at a normal pace costs the
+  long call nothing. Cost is the list above (per-thread session and job state, a
+  decompiler per reader, locked scratch caches); reads only, writes stay serial.
+- Job visibility (`jobs` with queue position, blocked_by): two clients on one project,
+  one running a long script; does the other's call time out or look hung?
+- Decompile payload limit: SKIP, measured 2026-12-01 on 12.2
+  (`context/measure/probes/probe_payload.py`). The 50 largest functions of libcrypto.so.3
+  (up to 30 KB) and stripped libsqlite3 3.46.1 (sqlite3VdbeExec, 34.5 KB): 100 of 100
+  completed at 100 MB with C identical to 512 MB. Control: libcrypto's 30 KB
+  FUN_00387f00 fails "Response buffer size exceeded" at 5 MB and passes at 10 MB, so
+  the payload is about 170-350 bytes per function byte (12-25x the C text); a 65 KB
+  function needs about 11-23 MB. Their 50 MB failures do not reproduce on x86-64.
+- Language upgrade on open: measured 2026-12-01 (`probe_upgrade.py`). Stripped
+  libsqlite3 (4,279 functions) analyzed under 12.0.3 (x86 4.6), opened under 12.2
+  (4.9) through consume_program (okToUpgrade=True): 8.2 s, `isChanged()` True right
+  after open. Killed without saving, the next open upgrades again (9.7 s, changed);
+  after one save a reopen takes 2.0 s and is unchanged. Our default close_database
+  saves, so a normal close keeps it; a killed worker, `save=False`, or a Ghidra
+  Server file not checked out repeats it, and the caller is never told. PORT
+  candidate: an open warning naming the upgrade and that save_database keeps it.
+- Several addresses per decompiled line (each token's p-code target plus its
+  statement's): count lines where ours gives one or none and theirs gives more, against
+  the listing.
+  Measured 2026-12-02, 12.2 and 12.0.3 (`probe_lineaddr.py`, stripped libsqlite3
+  3.46.1, the 300 largest functions and 300 spread across all sizes, goto label
+  tokens excluded since they carry the target's address): 41-44% of lines that have
+  an address span more than one instruction (median 2, p90 3-4, max 9). Ours (the
+  first token's address) is the lowest of them on only 3% of those lines: in
+  `*(int *)(param_1 + 6) = (... >> 3) * -0x55555555;` we give 0x20d819, the store,
+  while the statement starts at 0x20d808. It is always an instruction start, so not
+  wrong, but a "where does this line begin" lookup lands at its end. Same counts on
+  both versions. Verdict: PORT. Add `addresses` (sorted instruction starts the line's
+  tokens cover, labels excluded) to each line; whether `address` becomes the lowest
+  is a behaviour change to decide with it. functions.py has batch hunks, so this is
+  its own commit after the batch.
