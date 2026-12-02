@@ -24,6 +24,7 @@ from re_mcp_ghidra.helpers import (
     format_location,
     paginate_iter,
     resolve_address,
+    set_symbol_name,
 )
 from re_mcp_ghidra.models import RenameResult
 from re_mcp_ghidra.session import session
@@ -138,14 +139,18 @@ def register(mcp: FastMCP) -> None:
         address: Address,
         new_name: Annotated[
             str,
-            Field(description="New name for the symbol. Example: 'g_config_key'"),
+            Field(
+                description="New name for the symbol; a '::' path also moves it into that "
+                "namespace, creating it if needed. Example: 'net::g_config_key'"
+            ),
         ],
     ) -> RenameResult:
         """Rename the primary symbol at an address, or create a label if it has none.
 
         Works for any address (data, code labels, function entries); rename_function
-        is the function-specific variant. Returns address, old_name (the address
-        itself when there was no symbol) and new_name.
+        is the function-specific variant. "ns::name" moves the symbol into namespace
+        ns (created when missing); a bare name keeps its namespace. Returns address,
+        old_name (the address itself when there was no symbol) and new_name.
         """
         from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
 
@@ -158,10 +163,9 @@ def register(mcp: FastMCP) -> None:
 
         tx_id = program.startTransaction("Rename address")
         try:
-            if sym:
-                sym.setName(new_name, SourceType.USER_DEFINED)
-            else:
-                sym_table.createLabel(addr, new_name, SourceType.USER_DEFINED)
+            if sym is None:
+                sym = sym_table.createLabel(addr, f"LAB_{addr}", SourceType.USER_DEFINED)
+            set_symbol_name(sym, new_name)
             program.endTransaction(tx_id, True)
         except Exception as e:
             program.endTransaction(tx_id, False)

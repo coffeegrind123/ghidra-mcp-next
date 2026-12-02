@@ -25,6 +25,7 @@ from re_mcp_ghidra.helpers import (
     format_location,
     paginate_iter,
     resolve_function,
+    set_symbol_name,
 )
 from re_mcp_ghidra.models import FunctionSummary, RenameResult
 from re_mcp_ghidra.session import session
@@ -355,23 +356,25 @@ def register(mcp: FastMCP) -> None:
         address: Address,
         new_name: Annotated[
             str,
-            Field(description="New function name (user-defined). Example: 'parse_config'"),
+            Field(
+                description="New function name (user-defined); a '::' path also moves it "
+                "into that namespace, creating it if needed. Example: 'net::parse_config'"
+            ),
         ],
     ) -> RenameResult:
         """Rename the function containing an address.
 
-        Address may point anywhere inside the function. For labels, data or other
-        symbols use rename_symbol. Returns address (function entry), old_name and
-        new_name.
+        Address may point anywhere inside the function. "ns::name" moves it into
+        namespace ns (created when missing); a bare name keeps its namespace. For
+        labels, data or other symbols use rename_symbol. Returns address (function
+        entry), old_name and new_name.
         """
-        from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
-
         func = resolve_function(address)
         old_name = func.getName()
 
         tx_id = session.program.startTransaction("Rename function")
         try:
-            func.setName(new_name, SourceType.USER_DEFINED)
+            set_symbol_name(func.getSymbol(), new_name)
             session.program.endTransaction(tx_id, True)
         except Exception as e:
             session.program.endTransaction(tx_id, False)

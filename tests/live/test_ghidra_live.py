@@ -239,6 +239,7 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["sdo"] = await _struct_data_option_cases(rec, db, first)
         out["code"] = await _code_creation_cases(rec, db, exclude={first["start"], second["start"]})
         out["code_target"] = out["code"]["spare"]
+        out["ns"] = await _namespace_cases(rec, db, out["code_target"])
 
         out["save"] = await rec("save_database", database=db, comment="live test")
         await rec("close_database", database=db)
@@ -952,6 +953,33 @@ async def _code_creation_cases(rec: Recorder, db: str, exclude: set[str]) -> dic
     out["created"] = await rec.tool("create_function", address=first["address"])
     out["followed"] = await rec.tool("disassemble_at", address=second["address"], flow="follow")
     out["created_after_follow"] = await rec.tool("create_function", address=second["address"])
+    return out
+
+
+# Where a symbol's name and namespace ended up.
+WHERE = """
+sym = program.getSymbolTable().getPrimarySymbol(toAddr(ADDR))
+return [str(sym.getName()), str(sym.getParentNamespace().getName(True))]
+"""
+
+
+async def _namespace_cases(rec: Recorder, db: str, target: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+
+    async def where(addr: str) -> list[str]:
+        code = WHERE.replace("ADDR", repr(addr))
+        return (await rec("execute", database=db, read_only=True, code=code))["result"]
+
+    out["fn"] = await rec.tool("rename_function", address=target, new_name="net::proto::parse")
+    out["fn_where"] = await where(target)
+    out["fn_lookup"] = await rec.tool("get_function", address="net::proto::parse")
+    out["fn_bare"] = await rec.tool("rename_function", address=target, new_name="parse2")
+    out["fn_bare_where"] = await where(target)
+    data = await rec.tool("list_defined_data", limit=1)
+    addr = data["items"][0]["address"]
+    out["sym"] = await rec.tool("rename_symbol", address=addr, new_name="net::g_cfg")
+    out["sym_where"] = await where(addr)
+    out["bad"] = await rec.tool("rename_symbol", address=addr, new_name="net::")
     return out
 
 
@@ -2020,3 +2048,14 @@ def test_disassemble_at_follows_flow(run):
     after = code["created_after_follow"]
     assert after["size"] == second["size"], (after, second)
     assert after["disassembled"] == 0
+
+
+def test_qualified_names_create_namespaces(run):
+    ns = run["ns"]
+    assert ns["fn"]["is_error"] is False, ns["fn"]
+    assert ns["fn_where"] == ["parse", "net::proto"]
+    assert ns["fn_lookup"]["start"].lower() == run["code_target"].lower(), ns["fn_lookup"]
+    assert ns["fn_bare_where"] == ["parse2", "net::proto"]
+    assert ns["sym"]["is_error"] is False, ns["sym"]
+    assert ns["sym_where"] == ["g_cfg", "net"]
+    assert ns["bad"]["is_error"] is True, ns["bad"]
