@@ -302,6 +302,14 @@ signature and documentation.
 | `apply_function_signatures` |  | Apply function signatures from a type archive to functions with the same name. |
 | `list_data_type_archives` |  | List data type archives (.gdt) available in the program's type manager. |
 
+## source
+
+| Tool | Listed | What it does |
+|---|---|---|
+| `find_source_line` |  | Find the code generated for a source line or range of lines. |
+| `get_source_lines` |  | Map an address to its source file and line(s), like addr2line. |
+| `list_source_files` |  | List the source files the program's debug information maps code to. |
+
 ## structs
 
 | Tool | Listed | What it does |
