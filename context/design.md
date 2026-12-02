@@ -372,6 +372,13 @@ changed nothing, and still aborts one that changed something.
 create_function now disassembles following the flow when the entry has no instruction;
 `disassemble_at(flow="follow")` does the same without a function.
 
+## Names with a namespace path
+
+`Symbol.setName("net::parse")` stores the whole string as one name in the current
+namespace (12.2). rename_function and rename_symbol parse it with `SymbolPath`, create
+the missing namespaces (`NamespaceUtils.createNamespaceHierarchy`) and call
+`setNameAndNamespace`, as Ghidra's rename dialog does. A bare name keeps the namespace.
+
 ## Closing with unsaved changes
 
 Reproduced on 12.2: rename, delete the project's `.rep`, close_database returned

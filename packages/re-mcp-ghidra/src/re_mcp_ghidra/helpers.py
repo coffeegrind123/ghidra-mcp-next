@@ -63,6 +63,7 @@ __all__ = [
     "resolve_address_value",
     "resolve_function",
     "set_main_executor",
+    "set_symbol_name",
     "to_ghidra_address",
     "write_memory",
 ]
@@ -294,6 +295,29 @@ def format_location(addr) -> str:
     if addr.getAddressSpace().equals(default):
         return format_address(addr.getOffset())
     return str(addr)
+
+
+def set_symbol_name(symbol, name: str) -> None:
+    """Rename *symbol*; a ``::`` path also moves it into that namespace.
+
+    "net::proto::parse" puts the symbol named "parse" in namespace net::proto,
+    creating the namespaces that are missing, as Ghidra's rename dialog does.
+    Ghidra's own setName would store the whole string as one name in the
+    current namespace (measured on 12.2). A bare name keeps the namespace.
+    """
+    from ghidra.app.util import NamespaceUtils, SymbolPath  # noqa: PLC0415
+    from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
+
+    path = SymbolPath(name)
+    parent = path.getParent()
+    if parent is None:
+        symbol.setName(name, SourceType.USER_DEFINED)
+        return
+    program = symbol.getProgram()
+    namespace = NamespaceUtils.createNamespaceHierarchy(
+        parent.getPath(), None, program, SourceType.USER_DEFINED
+    )
+    symbol.setNameAndNamespace(path.getName(), namespace, SourceType.USER_DEFINED)
 
 
 def resolve_function(addr: str | int):
