@@ -413,6 +413,19 @@ sampled function addresses had entries that include addr2line's file and line. G
 12.2 cannot read dwz DWARF at all (libcurl's: 804 partial units), so most distro debug
 packages give no lines. The PDB fixture maps pdbfix.c.
 
+## Peripheral memory blocks
+
+Measured on 12.2 (`context/measure/probes/probe_memblk.py`, x86-64, a function adding
+two words of a 256 MB block at 0x40000000). With the decompiler respecting read-only
+flags (Ghidra's default; DecompInterface without options does not, so a control is
+needed), a zero-filled R-- block decompiled to `return 0;`. RW-, uninitialized, and
+volatile blocks keep the loads; volatile keeps every read as written (x86's
+`add eax,[m]` shows up as three reads). Creation (<5 ms) and project size (0.72 MB
+zero-filled vs 0.64 MB uninitialized) do not depend on the choice. create_memory_block
+takes `contents` ("zero" default, "uninitialized") and `volatile`, and warns on a
+read-only zero-filled block; set_memory_block_permissions takes `volatile`;
+list_memory_blocks reports it. Live: `test_memory_blocks_live.py`.
+
 ## Closing with unsaved changes
 
 Reproduced on 12.2: rename, delete the project's `.rep`, close_database returned

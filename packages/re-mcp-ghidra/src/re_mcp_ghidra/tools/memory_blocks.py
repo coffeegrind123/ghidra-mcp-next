@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
@@ -34,7 +34,21 @@ class CreateMemoryBlockResult(BaseModel):
     start: str = Field(description="Start address (hex).")
     end: str = Field(description="End address (hex, exclusive).")
     permissions: str = Field(description="Permission string.")
+    contents: str = Field(description="'zero' (initialized, zero-filled) or 'uninitialized'.")
+    volatile: bool = Field(description="Whether the block is volatile.")
+    warnings: list[str] = Field(
+        default_factory=list, description="Problems the new block may cause, such as folding."
+    )
     status: str = Field(description="Status.")
+
+
+# A read-only, zero-filled block reads as constant 0 to the decompiler (it respects
+# read-only flags by default): measured on 12.2, a function adding two registers of
+# such a block decompiled to "return 0;". MMIO wants an uninitialized or volatile block.
+_FOLD_WARNING = (
+    "The block is read-only and zero-filled, so the decompiler folds every read from it "
+    "into 0. For device registers (MMIO) use contents='uninitialized' or volatile=True."
+)
 
 
 class DeleteMemoryBlockResult(BaseModel):
@@ -61,6 +75,7 @@ class SetMemoryBlockPermissionsResult(BaseModel):
     name: str = Field(description="Block name.")
     old_permissions: str = Field(description="Previous permissions.")
     permissions: str = Field(description="New permissions.")
+    volatile: bool = Field(description="Whether the block is volatile afterwards.")
     status: str = Field(description="Status.")
 
 
@@ -103,12 +118,31 @@ def register(mcp: FastMCP) -> None:
                 "(case-insensitive, short strings are padded with '-'). Example: 'R-X'"
             ),
         ] = "RW-",
+        contents: Annotated[
+            Literal["zero", "uninitialized"],
+            Field(
+                description="'zero' makes an initialized, zero-filled block whose bytes can "
+                "be written and read back; 'uninitialized' makes a block with no bytes, for "
+                "device registers (MMIO), BSS or RAM the file does not hold. Example: "
+                "'uninitialized'"
+            ),
+        ] = "zero",
+        volatile: Annotated[
+            bool,
+            Field(
+                description="Mark the block volatile, so the decompiler keeps every read "
+                "and write to it (device registers). Example: true"
+            ),
+        ] = False,
     ) -> CreateMemoryBlockResult:
-        """Create a new zero-filled, initialized memory block from start_address to end_address.
+        """Create a new memory block from start_address to end_address.
 
-        end_address is exclusive and must be greater than start_address. Use
+        end_address is exclusive and must be greater than start_address. A read-only
+        zero-filled block makes the decompiler fold reads from it into 0 (a warning says
+        so); map peripherals with contents='uninitialized' and/or volatile=True. Use
         set_memory_block_permissions or rename_memory_block to change an existing block.
-        Returns name, start, end (exclusive), permissions and status "created".
+        Returns name, start, end (exclusive), permissions, contents, volatile, warnings
+        and status "created".
         """
         from ghidra.util.task import TaskMonitor  # noqa: PLC0415
 
@@ -130,10 +164,16 @@ def register(mcp: FastMCP) -> None:
         memory = program.getMemory()
         tx_id = program.startTransaction("Create memory block")
         try:
-            block = memory.createInitializedBlock(name, start, size, 0, TaskMonitor.DUMMY, False)
+            if contents == "zero":
+                block = memory.createInitializedBlock(
+                    name, start, size, 0, TaskMonitor.DUMMY, False
+                )
+            else:
+                block = memory.createUninitializedBlock(name, start, size, False)
             block.setRead(read)
             block.setWrite(write)
             block.setExecute(execute)
+            block.setVolatile(volatile)
             program.endTransaction(tx_id, True)
         except GhidraError:
             program.endTransaction(tx_id, False)
@@ -149,6 +189,9 @@ def register(mcp: FastMCP) -> None:
             start=format_address(start_offset),
             end=format_address(end_offset),
             permissions=permissions,
+            contents=contents,
+            volatile=volatile,
+            warnings=[_FOLD_WARNING] if contents == "zero" and not write and not volatile else [],
             status="created",
         )
 
@@ -236,11 +279,21 @@ def register(mcp: FastMCP) -> None:
                 "(case-insensitive, short strings are padded with '-'). Example: 'R-X'"
             ),
         ],
+        volatile: Annotated[
+            bool | None,
+            Field(
+                description="Also set (true) or clear (false) the volatile flag, which "
+                "makes the decompiler keep every access to the block; omit to keep it. "
+                "Example: true"
+            ),
+        ] = None,
     ) -> SetMemoryBlockPermissionsResult:
         """Replace the read/write/execute flags of the memory block containing an address.
 
-        Any address inside the block selects it. Returns the block name,
-        old_permissions, the requested permissions and status "updated".
+        Any address inside the block selects it. Making a zero-filled block read-only
+        lets the decompiler fold reads from it into constants; set volatile=True for
+        device registers. Returns the block name, old_permissions, the requested
+        permissions, volatile and status "updated".
         """
         program = session.program
         addr = resolve_address(address)
@@ -254,6 +307,8 @@ def register(mcp: FastMCP) -> None:
             block.setRead(read)
             block.setWrite(write)
             block.setExecute(execute)
+            if volatile is not None:
+                block.setVolatile(volatile)
             program.endTransaction(tx_id, True)
         except Exception as e:
             program.endTransaction(tx_id, False)
@@ -263,5 +318,6 @@ def register(mcp: FastMCP) -> None:
             name=block.getName(),
             old_permissions=old_permissions,
             permissions=permissions,
+            volatile=bool(block.isVolatile()),
             status="updated",
         )

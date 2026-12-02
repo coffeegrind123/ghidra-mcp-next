@@ -41,6 +41,7 @@ class MemoryBlockInfo(BaseModel):
     permissions: str
     type: str = ""
     initialized: bool = True
+    volatile: bool = False
 
 
 def register(mcp: FastMCP) -> None:
@@ -120,6 +121,7 @@ def register(mcp: FastMCP) -> None:
                     ),
                     type=str(block.getType()) if block.getType() else "",
                     initialized=block.isInitialized(),
+                    volatile=block.isVolatile(),
                 ).model_dump()
             )
 

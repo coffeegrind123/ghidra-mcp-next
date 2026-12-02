@@ -213,7 +213,7 @@ signature and documentation.
 
 | Tool | Listed | What it does |
 |---|---|---|
-| `create_memory_block` |  | Create a new zero-filled, initialized memory block from start_address to end_address. |
+| `create_memory_block` |  | Create a new memory block from start_address to end_address. |
 | `delete_memory_block` |  | Delete the whole memory block containing an address, along with its bytes. |
 | `rename_memory_block` |  | Rename the memory block (memory_block) containing an address. |
 | `set_image_base` |  | Move the whole program by shifting its image base by a signed delta. |
