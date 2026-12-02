@@ -1748,11 +1748,17 @@ class WorkerPoolProvider(Provider):
 
             # A deadline-stopped analysis is not an error: the worker says so in
             # "warning", which the database then carries in wait_for_analysis.
-            warning = parse_result(result).get("warning")
+            outcome = parse_result(result)
+            warning = outcome.get("warning")
             if warning:
                 worker.warnings.append(str(warning))
                 log.warning("Analysis of %s: %s", db_id, warning)
                 await self._session_log(mcp_session, "warning", f"{db_id}: {warning}")
+            # What analyzers logged (a failed debug-info import, say) is otherwise
+            # only in the backend's own log file.
+            for line in outcome.get("messages") or []:
+                worker.warnings.append(f"Analysis log: {line}")
+                log.warning("Analysis of %s logged: %s", db_id, line)
 
             # Refresh metadata (function_count etc. change after analysis).
             info_result = await self.proxy_to_worker(worker, "get_database_info", {})

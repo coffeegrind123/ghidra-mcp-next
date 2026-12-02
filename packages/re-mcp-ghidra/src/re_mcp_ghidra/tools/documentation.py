@@ -23,7 +23,14 @@ from re_mcp_ghidra.helpers import (
     compile_filter,
     format_address,
 )
-from re_mcp_ghidra.session import analysis_monitor, analyze, session, timed_out
+from re_mcp_ghidra.session import (
+    analysis_log,
+    analysis_monitor,
+    analyze,
+    capped_messages,
+    session,
+    timed_out,
+)
 
 # Names Ghidra invents.  A function or variable still carrying one has not
 # been looked at by anyone.
@@ -54,6 +61,13 @@ class AnalysisRun(BaseModel):
         default_factory=list,
         description="Measured problems with an analyzer that ran (see list_analyzers).",
     )
+    messages: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What analyzers wrote to Ghidra's analysis log, such as an import that "
+            "failed (DWARF Ghidra cannot read); empty when they reported nothing."
+        ),
+    )
 
 
 def _enabled(program, name: str) -> bool:
@@ -68,11 +82,11 @@ def _enabled(program, name: str) -> bool:
     return bool(program.getOptions(Program.ANALYSIS_PROPERTIES).getBoolean(name, default))
 
 
-def _run_selected(program, names: list[str], timeout_s: float) -> bool:
+def _run_selected(program, names: list[str], timeout_s: float) -> tuple[bool, list[str]]:
     """Run the named analyzers once each over the whole program, in a transaction.
 
-    Returns False when the deadline stopped them. The Analyzed flag is never
-    touched here, completed or not.
+    Returns whether they completed (False when the deadline stopped them) and the
+    analysis log they wrote. The Analyzed flag is never touched here.
     """
     from ghidra.app.script import GhidraScriptUtil  # noqa: PLC0415
 
@@ -103,7 +117,8 @@ def _run_selected(program, names: list[str], timeout_s: float) -> bool:
         everything = program.getMemory().getLoadedAndInitializedAddressSet()
         for analyzer in chosen:
             mgr.scheduleOneTimeAnalysis(analyzer, everything)
-        mgr.startAnalysis(monitor, False)
+        with analysis_log(mgr) as messages:
+            mgr.startAnalysis(monitor, False)
         hit = timed_out(monitor) or bool(monitor.isCancelled())
         if hit:
             mgr.cancelQueuedTasks()
@@ -111,7 +126,7 @@ def _run_selected(program, names: list[str], timeout_s: float) -> bool:
     finally:
         GhidraScriptUtil.releaseBundleHostReference()
         program.endTransaction(tx, ok)
-    return not hit
+    return not hit, capped_messages(messages)
 
 
 class FunctionScore(BaseModel):
@@ -208,7 +223,7 @@ def register(mcp: FastMCP) -> None:
         one-time runs (list_analyzers: one_time_supported). It blocks this
         database until done, which takes minutes on large binaries; timeout_s
         bounds it. Returns {functions_before, functions_after, seconds, analyzers,
-        completed, warnings}.
+        completed, warnings, messages (Ghidra's analysis log)}.
         """
         from re_mcp_ghidra.tools.analyzers import PARAM_ID, analyzer_warnings  # noqa: PLC0415
 
@@ -218,9 +233,10 @@ def register(mcp: FastMCP) -> None:
         before = program.getFunctionManager().getFunctionCount()
         start = time.monotonic()
         if analyzers:
-            completed = _run_selected(program, analyzers, timeout_s)
+            completed, messages = _run_selected(program, analyzers, timeout_s)
         else:
-            completed = analyze(program, timeout_s)["completed"]
+            outcome = analyze(program, timeout_s)
+            completed, messages = outcome["completed"], outcome["messages"]
         return AnalysisRun(
             functions_before=before,
             functions_after=program.getFunctionManager().getFunctionCount(),
@@ -228,6 +244,7 @@ def register(mcp: FastMCP) -> None:
             analyzers=list(analyzers),
             completed=completed,
             warnings=warnings,
+            messages=messages,
         )
 
     @mcp.tool(annotations=ANNO_READ_ONLY, tags={"analysis"})

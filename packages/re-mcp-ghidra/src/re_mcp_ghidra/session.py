@@ -266,7 +266,8 @@ class Session:
                 )
 
             if run_auto_analysis:
-                analyze(prog)
+                outcome = analyze(prog)
+                warnings.extend(f"Analysis log: {line}" for line in outcome["messages"])
 
         except GhidraError:
             if project is not None:
@@ -740,6 +741,48 @@ def timed_out(monitor) -> bool:
     return hit
 
 
+# Lines of Ghidra's analysis log kept per run; the rest are counted.
+MAX_ANALYSIS_MESSAGES = 20
+
+
+@contextlib.contextmanager
+def analysis_log(mgr):
+    """Collect what analyzers write to Ghidra's analysis log while the block runs.
+
+    The manager clears its MessageLog at the end of every startAnalysis, right
+    after telling its listeners, so the log is read from a listener (measured on
+    12.2: read afterwards it is always empty). Analyzer failures land only there
+    and in application.log: a DWARF import that failed on dwz-compressed debug
+    info ("Unsupported unitType 3, DW_UT_partial") left run_auto_analysis
+    reporting completed with no warning. Yields a list filled as runs end.
+    """
+    from jpype import JImplements, JOverride  # noqa: PLC0415
+
+    lines: list[str] = []
+
+    @JImplements("ghidra.app.plugin.core.analysis.AutoAnalysisManagerListener")
+    class _Catcher:
+        @JOverride
+        def analysisEnded(self, manager, is_cancelled):
+            text = str(manager.getMessageLog().toString())
+            lines.extend(line.strip() for line in text.splitlines() if line.strip())
+
+    catcher = _Catcher()
+    mgr.addListener(catcher)
+    try:
+        yield lines
+    finally:
+        mgr.removeListener(catcher)
+
+
+def capped_messages(lines: list[str]) -> list[str]:
+    """*lines* cut to MAX_ANALYSIS_MESSAGES, with a count of the rest."""
+    if len(lines) <= MAX_ANALYSIS_MESSAGES:
+        return list(lines)
+    rest = len(lines) - MAX_ANALYSIS_MESSAGES
+    return [*lines[:MAX_ANALYSIS_MESSAGES], f"... and {rest} more line(s) of analysis log"]
+
+
 def analyze(program, timeout_s: float = 0.0) -> dict:
     """Run full auto-analysis on *program* inside its own transaction.
 
@@ -752,7 +795,8 @@ def analyze(program, timeout_s: float = 0.0) -> dict:
     its monitor was cancelled. These are its steps, with a deadline
     (*timeout_s*, else GHIDRA_MCP_ANALYSIS_TIMEOUT_S, else none). On a timeout
     the queued tasks are dropped, the partial results are committed and the
-    program is left unmarked. Returns {completed, timed_out, timeout_s, seconds}.
+    program is left unmarked. Returns {completed, timed_out, cancelled, timeout_s,
+    seconds, restored_functions, messages (the analysis log, see analysis_log)}.
     """
     from ghidra.app.plugin.core.analysis import AutoAnalysisManager  # noqa: PLC0415
     from ghidra.app.script import GhidraScriptUtil  # noqa: PLC0415
@@ -773,17 +817,18 @@ def analyze(program, timeout_s: float = 0.0) -> dict:
         mgr = AutoAnalysisManager.getAnalysisManager(program)
         mgr.initializeOptions()
         mgr.reAnalyzeAll(None)
-        mgr.startAnalysis(monitor, True)
-        if _restore_fde_enabled():
-            for _round in range(_FDE_RESTORE_ROUNDS):
-                if monitor.isCancelled():
-                    break
-                made = restore_fde_functions(program)
-                if not made:
-                    break
-                restored += made
-                program.flushEvents()
-                mgr.startAnalysis(monitor, True)
+        with analysis_log(mgr) as messages:
+            mgr.startAnalysis(monitor, True)
+            if _restore_fde_enabled():
+                for _round in range(_FDE_RESTORE_ROUNDS):
+                    if monitor.isCancelled():
+                        break
+                    made = restore_fde_functions(program)
+                    if not made:
+                        break
+                    restored += made
+                    program.flushEvents()
+                    mgr.startAnalysis(monitor, True)
         hit = timed_out(monitor)
         stopped = hit or bool(monitor.isCancelled())
         if stopped:
@@ -808,6 +853,7 @@ def analyze(program, timeout_s: float = 0.0) -> dict:
         "timeout_s": deadline,
         "seconds": seconds,
         "restored_functions": restored,
+        "messages": capped_messages(messages),
     }
 
 

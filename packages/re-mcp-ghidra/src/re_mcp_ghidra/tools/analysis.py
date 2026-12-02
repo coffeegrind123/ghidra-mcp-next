@@ -50,6 +50,13 @@ class AnalysisCompleteResult(BaseModel):
     timeout_s: float = Field(description="Deadline that applied, in seconds; 0 for none.")
     seconds: float = Field(description="How long analysis ran.")
     warning: str = Field(default="", description="Set when the deadline stopped analysis.")
+    messages: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What analyzers wrote to Ghidra's analysis log, such as an import that "
+            "failed; empty when they reported nothing."
+        ),
+    )
     restored_functions: int = Field(
         default=0,
         description=(
@@ -188,6 +195,7 @@ def register(mcp: FastMCP) -> None:
             timeout_s=outcome["timeout_s"],
             seconds=outcome["seconds"],
             warning=_warning(outcome),
+            messages=outcome["messages"],
             restored_functions=outcome["restored_functions"],
             function_count=func_count,
             memory_block_count=block_count,

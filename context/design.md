@@ -395,6 +395,16 @@ bytes and the decompiler stopped with "Control flow encountered bad instruction 
 patch_instruction pads to the end of the cut instruction with NOPs (`pad="none"` keeps
 the old behaviour and warns).
 
+## Analysis log
+
+`AutoAnalysisManager` clears its MessageLog at the end of every `startAnalysis`, right
+after calling its listeners, so read afterwards it is always empty. Analyzer failures
+went only to application.log: on Debian dbgsym DWARF (dwz partial units) the DWARF
+analyzer fails with "Unsupported unitType 3, DW_UT_partial" and run_auto_analysis
+reported completed with no warning. `analysis_log(mgr)` reads it from an
+`AutoAnalysisManagerListener`; the lines reach run_auto_analysis (`messages`) and the
+supervisor's wait_for_analysis (`warnings`, "Analysis log: ..."). /bin/ls logs nothing.
+
 ## Source lines
 
 The DWARF analyzer and PDB loads fill `SourceFileManager`. With Debian libsqlite3's

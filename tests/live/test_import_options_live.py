@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import struct
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -40,6 +42,27 @@ async def _open(rec: Recorder, path: Path, **params: Any) -> dict[str, Any]:
         return opened
     rec.database = opened["database"]
     return await rec("wait_for_analysis", database=rec.database)
+
+
+def _partial_unit_elf(work: Path) -> Path:
+    """The sample with a .debug_info holding one empty DWARF 5 DW_UT_partial unit."""
+    folder = work / "partial"
+    folder.mkdir()
+    body = struct.pack("<HBBI", 5, 3, 8, 0) + b"\x00"  # version, unit type, addr size, abbrev
+    (folder / "info.bin").write_bytes(struct.pack("<I", len(body)) + body)
+    (folder / "abbrev.bin").write_bytes(b"\x00")
+    target = folder / "partial"
+    subprocess.run(
+        [
+            "objcopy",
+            f"--add-section=.debug_info={folder / 'info.bin'}",
+            f"--add-section=.debug_abbrev={folder / 'abbrev.bin'}",
+            SAMPLE,
+            str(target),
+        ],
+        check=True,
+    )
+    return target
 
 
 async def _scenario(work: Path) -> dict[str, Any]:
@@ -81,6 +104,13 @@ async def _scenario(work: Path) -> dict[str, Any]:
 
         out["forced_raw"] = await _open(rec, raw_elf / "sample", **raw)
         await rec("close_database", database=rec.database, save=False)
+
+        # A DWARF 5 partial unit (what dwz writes): Ghidra's DWARF analyzer fails on it
+        # and says so only in its analysis log, which must reach the caller.
+        if shutil.which("objcopy"):
+            out["partial"] = await _open(rec, _partial_unit_elf(work), run_auto_analysis=True)
+            out["partial_rerun"] = await rec.tool("run_auto_analysis", analyzers=["DWARF"])
+            await rec("close_database", database=rec.database, save=False)
 
         # Ghidra's ARM assembler takes only lower case and refuses a space after a
         # comma inside brackets ("[r1, #4]"); the tools respell what it refuses.
@@ -151,3 +181,13 @@ def test_arm_assembly_is_respelled(run):
     assert asm["MOV R0, #1"]["assembled_as"] == ["MOV R0, #1 -> mov r0, #1"]
     assert asm["ldr r0, [r1, #4]"]["assembled_as"] == ["ldr r0, [r1, #4] -> ldr r0,[r1,#4]"]
     assert asm["bx lr"]["assembled_as"] == []
+
+
+@pytest.mark.skipif(not shutil.which("objcopy"), reason="objcopy not installed")
+def test_analyzer_errors_reach_the_caller(run):
+    expected = "Error during DWARFAnalyzer import: Unsupported unitType 3, DW_UT_partial"
+    assert run["partial"]["status"] == "ready", run["partial"]
+    assert f"Analysis log: {expected}" in run["partial"]["warnings"], run["partial"]
+    rerun = run["partial_rerun"]
+    assert rerun["is_error"] is False, rerun
+    assert rerun["messages"] == [expected], rerun
