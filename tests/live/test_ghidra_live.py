@@ -241,6 +241,7 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["code_target"] = out["code"]["spare"]
         out["ns"] = await _namespace_cases(rec, db, out["code_target"])
         out["asm"] = await _assembly_cases(rec, out["code_target"])
+        out["callproto"] = await _call_prototype_cases(rec, db)
 
         out["save"] = await rec("save_database", database=db, comment="live test")
         await rec("close_database", database=db)
@@ -981,6 +982,71 @@ async def _namespace_cases(rec: Recorder, db: str, target: str) -> dict[str, Any
     out["sym"] = await rec.tool("rename_symbol", address=addr, new_name="net::g_cfg")
     out["sym_where"] = await where(addr)
     out["bad"] = await rec.tool("rename_symbol", address=addr, new_name="net::")
+    return out
+
+
+# A call whose callee is called only once in its caller, so the decompiled call
+# can be found by the callee's name.
+CALL_PICK = """
+from collections import Counter
+listing = program.getListing()
+fm = program.getFunctionManager()
+for caller in fm.getFunctions(True):
+    if caller.isThunk():
+        continue
+    calls = []
+    for ins in listing.getInstructions(caller.getBody(), True):
+        if not ins.getFlowType().isCall():
+            continue
+        for ref in ins.getReferencesFrom():
+            callee = fm.getFunctionAt(ref.getToAddress())
+            if callee is not None:
+                if callee.isThunk():
+                    callee = callee.getThunkedFunction(True)
+                calls.append((ins.getAddress(), str(callee.getName())))
+    counts = Counter(name for _, name in calls)
+    for addr, name in calls:
+        if counts[name] == 1 and name.isidentifier():
+            return {"call": "0x%x" % addr.getOffset(), "callee": name,
+                    "caller": "0x%x" % caller.getEntryPoint().getOffset()}
+"""
+
+
+def _call_args(code: str, name: str) -> int:
+    """Number of arguments in the first decompiled call to *name*."""
+    start = code.index(name + "(") + len(name) + 1
+    depth, args, seen = 0, 0, False
+    for ch in code[start:]:
+        if ch == ")" and depth == 0:
+            return args + 1 if seen else 0
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            args += 1
+        if not ch.isspace():
+            seen = True
+    raise ValueError(code)
+
+
+async def _call_prototype_cases(rec: Recorder, db: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    pick = (await rec("execute", database=db, read_only=True, code=CALL_PICK))["result"]
+    out["pick"] = pick
+    before = await rec.tool("decompile_function", address=pick["caller"])
+    out["args_before"] = _call_args(before["decompiled_code"], pick["callee"])
+    five = "long f(long a, long b, long c, long d, long e)"
+    out["set"] = await rec.tool("set_call_prototype", address=pick["call"], prototype=five)
+    after = await rec.tool("decompile_function", address=pick["caller"])
+    out["args_after"] = _call_args(after["decompiled_code"], pick["callee"])
+    out["listed"] = await rec.tool("list_call_prototypes", address=pick["caller"])
+    out["replaced"] = await rec.tool(
+        "set_call_prototype", address=pick["call"], prototype="void f(void)"
+    )
+    out["cleared"] = await rec.tool("set_call_prototype", address=pick["call"], prototype="")
+    out["listed_after"] = await rec.tool("list_call_prototypes", address=pick["caller"])
+    out["not_call"] = await rec.tool("set_call_prototype", address=pick["caller"], prototype=five)
     return out
 
 
@@ -2091,3 +2157,18 @@ def test_x86_assembly_is_respelled(run):
     ]
     assert asm["RET"]["assembled_as"] == []
     assert asm["mov rax, qword ptr [rbx]"]["assembled_bytes"] == "488b03"
+
+
+def test_call_site_prototype(run):
+    cp = run["callproto"]
+    assert cp["set"]["is_error"] is False, cp["set"]
+    assert cp["set"]["previous"] == ""
+    assert "long a" in cp["set"]["current"] and "long e" in cp["set"]["current"]
+    assert cp["args_before"] != 5, cp
+    assert cp["args_after"] == 5, cp
+    assert [i["address"].lower() for i in cp["listed"]["items"]] == [cp["pick"]["call"]]
+    assert cp["replaced"]["previous"] == cp["set"]["current"]
+    assert cp["cleared"]["previous"] == cp["replaced"]["current"]
+    assert cp["cleared"]["current"] == ""
+    assert cp["listed_after"]["total"] == 0
+    assert cp["not_call"]["error_type"] == "InvalidArgument", cp["not_call"]

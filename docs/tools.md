@@ -141,12 +141,14 @@ signature and documentation.
 | `get_function` | yes | Describe the function containing an address: bounds, signature and flags. |
 | `get_function_prototype` |  | Get the full type signature (prototype) of a function. |
 | `get_stack_frame` |  | Show the listing stack-frame layout of the function containing an address. |
+| `list_call_prototypes` |  | List the call-site prototypes set in the function containing an address. |
 | `list_class_members` |  | List the methods of a C++ class. |
 | `list_function_ranges` |  | List all address ranges (ranges) in a function body. |
 | `list_function_tags` |  | List function tags with how many functions carry each. |
 | `list_functions` | yes | List the functions in the database, paginated. |
 | `remove_function_range` |  | Detach the body range that contains range_address from its function. |
 | `rename_function` |  | Rename the function containing an address. |
+| `set_call_prototype` |  | Set the prototype the decompiler assumes at one call site. |
 | `set_flow_override` |  | Set or clear an instruction's flow override. |
 | `set_function_calling_convention` |  | Change only the calling convention of the function containing an address. |
 | `set_function_class` |  | Make a function a method of a C++ class. |
