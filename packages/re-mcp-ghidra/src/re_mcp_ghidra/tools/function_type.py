@@ -18,6 +18,7 @@ from re_mcp_ghidra.helpers import (
     ANNO_READ_ONLY,
     Address,
     format_address,
+    resolve_address,
     resolve_function,
 )
 from re_mcp_ghidra.session import session
@@ -96,6 +97,53 @@ class SetCallingConventionResult(BaseModel):
     old_convention: str = Field(description="Previous calling convention.")
     convention: str = Field(description="New calling convention.")
     status: str = Field(description="Status.")
+
+
+class CallPrototype(BaseModel):
+    """A prototype the decompiler uses at one call site."""
+
+    address: str = Field(description="Call instruction address (hex).")
+    prototype: str = Field(description="The prototype used at this call site.")
+
+
+class SetCallPrototypeResult(BaseModel):
+    """Result of setting or clearing a call-site prototype."""
+
+    address: str = Field(description="Call instruction address (hex).")
+    function: str = Field(description="Function containing the call.")
+    previous: str = Field(description="Prototype set before at this call site; empty if none.")
+    current: str = Field(description="Prototype now set; empty when cleared.")
+
+
+# Ghidra keeps a call-site override as a label named "prt..." at the call, in the
+# calling function's "override" namespace (OverridePrototypeAction.getSymbol).
+_OVERRIDE_PREFIX = "prt"
+
+
+def _override_symbol(func, call):
+    from ghidra.program.model.pcode import HighFunction  # noqa: PLC0415
+    from ghidra.program.model.symbol import SymbolType  # noqa: PLC0415
+
+    space = HighFunction.findOverrideSpace(func)
+    if space is None:
+        return None
+    for sym in func.getProgram().getSymbolTable().getSymbols(call):
+        if (
+            sym.getSymbolType() == SymbolType.LABEL
+            and sym.getParentNamespace().equals(space)
+            and str(sym.getName()).startswith(_OVERRIDE_PREFIX)
+        ):
+            return sym
+    return None
+
+
+def _override_prototype(sym) -> str:
+    from ghidra.program.model.pcode import HighFunctionDBUtil  # noqa: PLC0415
+
+    found = HighFunctionDBUtil.readOverride(sym)
+    if found is None:
+        return ""
+    return str(found.getDataType().getPrototypeString())
 
 
 def register(mcp: FastMCP) -> None:
@@ -263,3 +311,105 @@ def register(mcp: FastMCP) -> None:
             convention=convention,
             status="updated",
         )
+
+    @mcp.tool(annotations=ANNO_MUTATE, tags={"functions", "types"})
+    @session.require_open
+    def set_call_prototype(
+        address: Annotated[
+            str,
+            Field(description="Address of the call instruction. Example: '0x401a2c'"),
+        ],
+        prototype: Annotated[
+            str,
+            Field(
+                description=(
+                    "C declaration the decompiler should assume for this one call; the "
+                    "name is ignored. Empty removes the override. "
+                    "Example: 'int handler(void *ctx, int event)'"
+                )
+            ),
+        ],
+    ) -> SetCallPrototypeResult:
+        """Set the prototype the decompiler assumes at one call site.
+
+        Use for an indirect call (a function pointer or a virtual method) whose
+        arguments the decompiler gets wrong, or a varargs call like printf whose
+        argument count it misjudges. Only that call changes; the callee's own
+        prototype stays (set_function_prototype changes it everywhere). Returns
+        address, function, previous and current prototype.
+        """
+        from ghidra.program.model.data import FunctionDefinitionDataType  # noqa: PLC0415
+        from ghidra.program.model.pcode import HighFunctionDBUtil  # noqa: PLC0415
+
+        program = session.program
+        call = resolve_address(address)
+        func = program.getFunctionManager().getFunctionContaining(call)
+        if func is None:
+            raise GhidraError(
+                f"{format_address(call.getOffset())} is not inside a function.",
+                error_type="NotFound",
+            )
+        insn = program.getListing().getInstructionAt(call)
+        if insn is None or not insn.getFlowType().isCall():
+            raise GhidraError(
+                f"{format_address(call.getOffset())} is not a call instruction"
+                + (f" ({insn})." if insn is not None else "."),
+                error_type="InvalidArgument",
+            )
+
+        parsed = None
+        if prototype.strip():
+            decl = prototype.rstrip()
+            if not decl.endswith(";"):
+                decl += ";"
+            try:
+                parsed = _parse_prototype(program, decl)
+            except Exception as e:
+                raise GhidraError(
+                    f"Cannot parse prototype {prototype!r}: {e}", error_type="InvalidArgument"
+                ) from e
+            if not isinstance(parsed, FunctionDefinitionDataType):
+                raise GhidraError(
+                    f"Not a function declaration: {prototype!r}", error_type="InvalidArgument"
+                )
+
+        existing = _override_symbol(func, call)
+        previous = _override_prototype(existing) if existing is not None else ""
+        if existing is not None:
+            existing.delete()
+        if parsed is not None:
+            HighFunctionDBUtil.writeOverride(func, call, parsed)
+        now = _override_symbol(func, call)
+        return SetCallPrototypeResult(
+            address=format_address(call.getOffset()),
+            function=str(func.getName()),
+            previous=previous,
+            current=_override_prototype(now) if now is not None else "",
+        )
+
+    @mcp.tool(annotations=ANNO_READ_ONLY, tags={"functions", "types"})
+    @session.require_open
+    def list_call_prototypes(address: Address) -> dict:
+        """List the call-site prototypes set in the function containing an address.
+
+        Use to review what set_call_prototype changed in a function. Returns
+        {items: [{address, prototype}], total}.
+        """
+        from ghidra.program.model.pcode import HighFunction  # noqa: PLC0415
+
+        func = resolve_function(address)
+        space = HighFunction.findOverrideSpace(func)
+        items = []
+        if space is not None:
+            symbols = func.getProgram().getSymbolTable().getSymbols(space)
+            for sym in symbols:
+                if not str(sym.getName()).startswith(_OVERRIDE_PREFIX):
+                    continue
+                items.append(
+                    CallPrototype(
+                        address=format_address(sym.getAddress().getOffset()),
+                        prototype=_override_prototype(sym),
+                    ).model_dump()
+                )
+        items.sort(key=lambda i: int(i["address"], 16))
+        return {"items": items, "total": len(items)}
