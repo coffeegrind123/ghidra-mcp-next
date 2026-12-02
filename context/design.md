@@ -352,6 +352,17 @@ program. Measured on 12.2 (Disassembler accessors checked on 12.0.3 too):
   each revision change and calls `setOptions`, which re-sends them to the running
   process.
 
+## Pure reads keep the revision
+
+Measured on 12.2 through the project API: with no transaction open every database
+write throws NoTransactionException (program options are the exception: they write and
+bump the revision). An empty transaction that is aborted bumps the modification number
+(4 to 5); an empty one that is committed does not. `batch(dry_run)` and
+`execute(read_only)` used to abort, so every pure read moved the revision on: the
+decompile cache (keyed by it) emptied, and the next decompile of a 7 KB /bin/ls
+function cost 1.25 s instead of 0.006 s. `_transaction` now commits a transaction that
+changed nothing, and still aborts one that changed something.
+
 ## Closing with unsaved changes
 
 Reproduced on 12.2: rename, delete the project's `.rep`, close_database returned

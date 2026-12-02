@@ -157,6 +157,19 @@ async def _scenario(binary: Path) -> dict[str, Any]:
             code=f"tools.rename_function(address={first['start']!r}, new_name='ro')\nreturn 1",
         )
         out["after_ro"] = await rec.tool("get_function", address=first["start"])
+        # Reads leave the revision (and so the decompile cache and if_revision) alone.
+        undo_name = "return str(program.getUndoName())"
+        out["pure_reads"] = [
+            await rec("execute", database=db, read_only=True, code=undo_name),
+            await rec("execute", database=db, read_only=True, code=undo_name),
+            await rec(
+                "batch",
+                database=db,
+                dry_run=True,
+                ops=[{"tool": "get_function", "params": {"address": first["start"]}}],
+            ),
+            await rec("execute", database=db, read_only=True, code=undo_name),
+        ]
         out["exec_timeout"] = await rec(
             "execute", database=db, code="while True:\n    pass", timeout_s=2
         )
@@ -1310,6 +1323,14 @@ def test_execute_returns_and_commits(run):
 def test_read_only_execute_cannot_write(run):
     assert run["exec_ro"]["applied"] is False
     assert run["after_ro"]["name"] == run["first"]["name"]
+
+
+def test_pure_reads_keep_the_revision(run):
+    reads = run["pure_reads"]
+    assert all(r["is_error"] is False for r in reads), reads
+    assert len({r["revision"] for r in reads}) == 1, [r["revision"] for r in reads]
+    assert reads[0]["result"] == reads[-1]["result"]
+    assert all(r["applied"] is False for r in reads)
 
 
 def test_execute_timeout_and_error_roll_back(run):

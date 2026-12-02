@@ -16,8 +16,9 @@ Measured on Ghidra 12.0.3 (context/design.md): an outer abort rolls back
 nested transactions that already committed, a nested abort poisons the outer
 commit (endTransaction returns False), and a committed outer transaction is a
 single undo step named by its description.  The modification number rises on
-every transaction, aborted ones included, so every result and error carries
-the current ``revision``.
+every change and on every aborted transaction, so every result and error
+carries the current ``revision``; a transaction that changed nothing is
+committed instead of aborted, so pure reads (read_only, dry_run) keep it.
 """
 
 from __future__ import annotations
@@ -318,13 +319,20 @@ def _transaction(label: str, keep: bool):
         )
     state: dict[str, Any] = {"committed": False, "undo_name": None}
     name = UNDO_PREFIX + label
+    start = program.getModificationNumber()
     tx = program.startTransaction(name)
     ok = False
     try:
         yield state
         ok = True
     finally:
-        committed = bool(program.endTransaction(tx, ok and keep))
+        commit = ok and keep
+        # Aborting even an empty transaction bumps the modification number, which
+        # empties the decompile cache and makes the caller's revision stale;
+        # committing an empty one changes nothing (measured on 12.2). So a
+        # transaction with nothing in it is committed whatever the outcome.
+        empty = program.getModificationNumber() == start
+        committed = bool(program.endTransaction(tx, commit or empty)) and commit
         state["committed"] = committed
         if committed and step_name(program, program.getUndoName()) == name:
             state["undo_name"] = name
