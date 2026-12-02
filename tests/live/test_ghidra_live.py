@@ -242,6 +242,7 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["ns"] = await _namespace_cases(rec, db, out["code_target"])
         out["asm"] = await _assembly_cases(rec, out["code_target"])
         out["callproto"] = await _call_prototype_cases(rec, db)
+        out["xref_op"] = await _xref_operand_cases(rec, db)
 
         out["save"] = await rec("save_database", database=db, comment="live test")
         await rec("close_database", database=db)
@@ -1047,6 +1048,44 @@ async def _call_prototype_cases(rec: Recorder, db: str) -> dict[str, Any]:
     out["cleared"] = await rec.tool("set_call_prototype", address=pick["call"], prototype="")
     out["listed_after"] = await rec.tool("list_call_prototypes", address=pick["caller"])
     out["not_call"] = await rec.tool("set_call_prototype", address=pick["caller"], prototype=five)
+    return out
+
+
+# An instruction with a memory operand past operand 0 and no references, plus how
+# Ghidra's own analysis places references on such operands (the control).
+XREF_OPERAND_PICK = """
+from ghidra.program.model.lang import OperandType
+from ghidra.program.model.symbol import SourceType
+pick, on_mem, total = None, 0, 0
+for ins in program.getListing().getInstructions(True):
+    mem = [i for i in range(ins.getNumOperands()) if OperandType.isDynamic(ins.getOperandType(i))]
+    if not mem or mem[0] == 0:
+        continue
+    refs = [r for r in ins.getReferencesFrom() if r.getReferenceType().isData()
+            and r.getSource() != SourceType.USER_DEFINED]
+    for r in refs:
+        total += 1
+        on_mem += r.getOperandIndex() == mem[0]
+    if pick is None and not list(ins.getReferencesFrom()):
+        pick = {"address": "0x%x" % ins.getAddress().getOffset(), "operand": mem[0],
+                "text": str(ins)}
+target = program.getListing().getDefinedData(True).next().getAddress()
+return {"pick": pick, "target": "0x%x" % target.getOffset(), "on_mem": on_mem, "total": total}
+"""
+
+
+async def _xref_operand_cases(rec: Recorder, db: str) -> dict[str, Any]:
+    out = (await rec("execute", database=db, read_only=True, code=XREF_OPERAND_PICK))["result"]
+    frm, to = out["pick"]["address"], out["target"]
+    out["auto"] = await rec.tool("add_data_xref", from_address=frm, to_address=to)
+    out["refs"] = await rec.tool("get_xrefs_from", address=frm)
+    await rec.tool("delete_data_xref", from_address=frm, to_address=to)
+    out["explicit"] = await rec.tool(
+        "add_data_xref", from_address=frm, to_address=to, operand_index=0
+    )
+    out["out_of_range"] = await rec.tool(
+        "add_data_xref", from_address=frm, to_address=to, operand_index=7
+    )
     return out
 
 
@@ -2172,3 +2211,13 @@ def test_call_site_prototype(run):
     assert cp["cleared"]["current"] == ""
     assert cp["listed_after"]["total"] == 0
     assert cp["not_call"]["error_type"] == "InvalidArgument", cp["not_call"]
+
+
+def test_xref_goes_on_the_memory_operand(run):
+    xo = run["xref_op"]
+    # Control: Ghidra's analysis puts data references on the memory operand.
+    assert xo["total"] > 0 and xo["on_mem"] / xo["total"] > 0.9, xo
+    assert xo["auto"]["is_error"] is False, xo["auto"]
+    assert xo["auto"]["operand_index"] == xo["pick"]["operand"], xo
+    assert xo["explicit"]["operand_index"] == 0
+    assert xo["out_of_range"]["error_type"] == "InvalidArgument", xo["out_of_range"]
