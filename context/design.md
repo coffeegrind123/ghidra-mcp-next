@@ -395,6 +395,14 @@ bytes and the decompiler stopped with "Control flow encountered bad instruction 
 patch_instruction pads to the end of the cut instruction with NOPs (`pad="none"` keeps
 the old behaviour and warns).
 
+## Source lines
+
+The DWARF analyzer and PDB loads fill `SourceFileManager`. With Debian libsqlite3's
+(non-dwz) DWARF merged into the stripped library, 105 files mapped and 19 of 20
+sampled function addresses had entries that include addr2line's file and line. Ghidra
+12.2 cannot read dwz DWARF at all (libcurl's: 804 partial units), so most distro debug
+packages give no lines. The PDB fixture maps pdbfix.c.
+
 ## Closing with unsaved changes
 
 Reproduced on 12.2: rename, delete the project's `.rep`, close_database returned

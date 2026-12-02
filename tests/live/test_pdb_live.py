@@ -79,6 +79,13 @@ async def _scenario(work: Path) -> dict[str, Any]:
             out["loaded"] = await rec.tool("load_pdb")
             out["manhattan"] = await rec.tool("get_function", address="pdb_manhattan")
             out["pick"] = await rec.tool("get_function", address="pdb_pick")
+            out["src_files"] = await rec.tool("list_source_files")
+            out["src_at"] = await rec.tool("get_source_lines", address="pdb_pick")
+            out["src_find"] = await rec.tool("find_source_line", file="pdbfix.c", line=26)
+            out["src_range"] = await rec.tool(
+                "find_source_line", file="pdbfix.c", line=17, end_line=40
+            )
+            out["src_nofile"] = await rec.tool("find_source_line", file="nope.c", line=1)
             out["point"] = await rec.tool("get_structure", name="pdb_point")
             out["undo"] = await rec.tool("undo")
             out["after_undo"] = await rec.tool("get_function", address="pdb_manhattan")
@@ -148,3 +155,18 @@ def test_pdb_from_symbol_server(run):
     assert got["exact_match"] is True
     assert run["downloaded_fn"]["name"] == "pdb_pick"
     assert run["cache"], "the downloaded PDB is kept in GHIDRA_MCP_SYMBOL_CACHE"
+
+
+def test_source_lines_from_the_pdb(run):
+    files = run["src_files"]
+    assert files["is_error"] is False, files
+    assert [f["filename"] for f in files["items"]] == ["pdbfix.c"], files
+    at = run["src_at"]
+    assert at["lines"] and all(x["file"].endswith("pdbfix.c") for x in at["lines"]), at
+    # pdb_pick's body runs from line 25 (its brace) to 28 in pdbfix.c.
+    assert all(25 <= x["line"] <= 28 for x in at["lines"]), at
+    found = run["src_find"]["items"]
+    assert found and {x["function"] for x in found} == {"pdb_pick"}, found
+    by_function = {x["function"] for x in run["src_range"]["items"]}
+    assert {"pdb_manhattan", "pdb_pick", "pdb_entry"} <= by_function, run["src_range"]
+    assert run["src_nofile"]["error_type"] == "NotFound", run["src_nofile"]
