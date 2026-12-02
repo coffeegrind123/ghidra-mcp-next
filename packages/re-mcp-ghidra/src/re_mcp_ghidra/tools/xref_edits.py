@@ -30,6 +30,7 @@ class XrefManipResult(BaseModel):
     from_: str = Field(alias="from", description="Source address (hex).")
     to: str = Field(description="Target address (hex).")
     type: str | None = Field(default=None, description="Cross-reference type.")
+    operand_index: int = Field(default=0, description="Operand the reference is attached to.")
 
 
 class DeleteXrefResult(BaseModel):
@@ -90,6 +91,45 @@ def _get_ref_type(type_name: str, valid_types: dict):
     return rt
 
 
+OperandIndex = Annotated[
+    int,
+    Field(
+        ge=-1,
+        description=(
+            "Operand of the source instruction to attach the reference to; -1 picks the "
+            "one that addresses memory (or holds an address), else 0, as Ghidra's own "
+            "analysis does. Example: 1"
+        ),
+    ),
+]
+
+
+def _operand_for(program, frm, operand_index: int) -> int:
+    """The operand a new reference from *frm* goes on.
+
+    Ghidra puts a reference on the operand that holds or addresses the target:
+    "MOV RDI,qword ptr [RSI]" gets it on operand 1, not 0.
+    """
+    from ghidra.program.model.lang import OperandType  # noqa: PLC0415
+
+    insn = program.getListing().getInstructionAt(frm)
+    if insn is None:
+        return max(operand_index, 0)
+    count = insn.getNumOperands()
+    if operand_index >= 0:
+        if operand_index >= max(count, 1):
+            raise GhidraError(
+                f"{insn} has {count} operand(s); operand_index {operand_index} is out of range.",
+                error_type="InvalidArgument",
+            )
+        return operand_index
+    for i in range(count):
+        kind = insn.getOperandType(i)
+        if OperandType.isDynamic(kind) or OperandType.isAddress(kind):
+            return i
+    return 0
+
+
 def register(mcp: FastMCP) -> None:
     @mcp.tool(annotations=ANNO_MUTATE, tags={"xrefs"})
     @session.require_open
@@ -106,12 +146,13 @@ def register(mcp: FastMCP) -> None:
             ],
             Field(description="Control-flow reference kind. Example: 'UNCONDITIONAL_JUMP'"),
         ] = "UNCONDITIONAL_CALL",
+        operand_index: OperandIndex = -1,
     ) -> XrefManipResult:
         """Add a user-defined call, jump or fall-through reference between two addresses.
 
         Use for flow the analyzer missed, such as an indirect call target; use
         add_data_xref for reads, writes or pointers to data. Returns the from and to
-        addresses and type.
+        addresses, type and operand_index.
         """
         from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
 
@@ -121,9 +162,11 @@ def register(mcp: FastMCP) -> None:
         to = resolve_address(to_address)
         rt = _get_ref_type(xref_type, _CODE_XREF_TYPES)
 
+        op = _operand_for(program, frm, operand_index)
+
         tx_id = program.startTransaction("Add code xref")
         try:
-            ref_mgr.addMemoryReference(frm, to, rt, SourceType.USER_DEFINED, 0)
+            ref_mgr.addMemoryReference(frm, to, rt, SourceType.USER_DEFINED, op)
             program.endTransaction(tx_id, True)
         except Exception as e:
             program.endTransaction(tx_id, False)
@@ -134,6 +177,7 @@ def register(mcp: FastMCP) -> None:
                 "from": format_address(frm.getOffset()),
                 "to": format_address(to.getOffset()),
                 "type": xref_type,
+                "operand_index": op,
             }
         )
 
@@ -146,12 +190,13 @@ def register(mcp: FastMCP) -> None:
             Literal["READ", "WRITE", "READ_WRITE", "DATA", "INDIRECTION"],
             Field(description="Data-access reference kind. Example: 'WRITE'"),
         ] = "READ",
+        operand_index: OperandIndex = -1,
     ) -> XrefManipResult:
         """Add a user-defined data reference (read, write, pointer) between two addresses.
 
         Use when code or data accesses a location the analyzer did not link; use
         add_code_xref for calls, jumps and fall-through. Returns the from and to
-        addresses and type.
+        addresses, type and operand_index.
         """
         from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
 
@@ -161,9 +206,11 @@ def register(mcp: FastMCP) -> None:
         to = resolve_address(to_address)
         rt = _get_ref_type(xref_type, _DATA_XREF_TYPES)
 
+        op = _operand_for(program, frm, operand_index)
+
         tx_id = program.startTransaction("Add data xref")
         try:
-            ref_mgr.addMemoryReference(frm, to, rt, SourceType.USER_DEFINED, 0)
+            ref_mgr.addMemoryReference(frm, to, rt, SourceType.USER_DEFINED, op)
             program.endTransaction(tx_id, True)
         except Exception as e:
             program.endTransaction(tx_id, False)
@@ -174,6 +221,7 @@ def register(mcp: FastMCP) -> None:
                 "from": format_address(frm.getOffset()),
                 "to": format_address(to.getOffset()),
                 "type": xref_type,
+                "operand_index": op,
             }
         )
 
