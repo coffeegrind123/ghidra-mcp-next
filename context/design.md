@@ -379,6 +379,17 @@ namespace (12.2). rename_function and rename_symbol parse it with `SymbolPath`, 
 the missing namespaces (`NamespaceUtils.createNamespaceHierarchy`) and call
 `setNameAndNamespace`, as Ghidra's rename dialog does. A bare name keeps the namespace.
 
+## Assembler spelling
+
+Ghidra's assembler is case-sensitive, and the case is the language's (12.2): x86 takes
+`NOP` and `MOV RAX,qword ptr [RBX]` but not `nop` or `QWORD PTR`; ARM, AArch64 and MIPS
+take only lower case. ARM32 also refuses a space after a comma inside brackets
+(`[r1, #4]`; `[r1,#4]` works; decimal immediates are fine). The assemble tools try the
+line as given, then respelled (registers in the language's spelling, mnemonic in the
+case most register names use, x86 size words lower case), then without spaces after
+commas, and report `assembled_as`. `push`/`pop` are not in Ghidra's ARM grammar
+(`stmdb sp!,{r4,lr}` is): aliases are not translated.
+
 ## Closing with unsaved changes
 
 Reproduced on 12.2: rename, delete the project's `.rep`, close_database returned

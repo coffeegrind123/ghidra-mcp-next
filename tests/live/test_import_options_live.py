@@ -25,6 +25,9 @@ from fastmcp.client.transports import StdioTransport
 from tests.live.test_ghidra_live import GHIDRA, SAMPLE, Recorder, pytestmark  # noqa: F401
 
 RAW_LANGUAGE = "x86:LE:64:default"
+ARM_LANGUAGE = "ARM:LE:32:v8"
+# Spellings Ghidra's ARM assembler refuses as given (measured on 12.2), and one it takes.
+ARM_LINES = ("NOP", "MOV R0, #1", "ldr r0, [r1, #4]", "bx lr")
 BASE = 0x8000000
 OFFSET = 0x100
 LENGTH = 0x200
@@ -78,6 +81,20 @@ async def _scenario(work: Path) -> dict[str, Any]:
 
         out["forced_raw"] = await _open(rec, raw_elf / "sample", **raw)
         await rec("close_database", database=rec.database, save=False)
+
+        # Ghidra's ARM assembler takes only lower case and refuses a space after a
+        # comma inside brackets ("[r1, #4]"); the tools respell what it refuses.
+        arm = work / "arm"
+        arm.mkdir()
+        (arm / "blob.bin").write_bytes(bytes(64))
+        out["arm"] = await _open(
+            rec, arm / "blob.bin", loader="BinaryLoader", language=ARM_LANGUAGE
+        )
+        out["arm_asm"] = {
+            line: await rec.tool("assemble_instruction", address="0x0", instruction=line)
+            for line in ARM_LINES
+        }
+        await rec("close_database", database=rec.database, save=False)
     return out
 
 
@@ -123,3 +140,14 @@ def test_loader_options_on_a_reopen_are_refused(run):
 def test_elf_loaded_as_raw_binary(run):
     assert run["forced_raw"]["status"] == "ready", run["forced_raw"]
     assert run["forced_raw"]["file_type"] == "Raw Binary", run["forced_raw"]
+
+
+def test_arm_assembly_is_respelled(run):
+    assert run["arm"]["status"] == "ready", run["arm"]
+    asm = run["arm_asm"]
+    for line, result in asm.items():
+        assert result["is_error"] is False, (line, result)
+    assert asm["NOP"]["assembled_as"] == ["NOP -> nop"]
+    assert asm["MOV R0, #1"]["assembled_as"] == ["MOV R0, #1 -> mov r0, #1"]
+    assert asm["ldr r0, [r1, #4]"]["assembled_as"] == ["ldr r0, [r1, #4] -> ldr r0,[r1,#4]"]
+    assert asm["bx lr"]["assembled_as"] == []

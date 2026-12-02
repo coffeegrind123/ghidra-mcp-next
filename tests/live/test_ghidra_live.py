@@ -240,6 +240,7 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["code"] = await _code_creation_cases(rec, db, exclude={first["start"], second["start"]})
         out["code_target"] = out["code"]["spare"]
         out["ns"] = await _namespace_cases(rec, db, out["code_target"])
+        out["asm"] = await _assembly_cases(rec, out["code_target"])
 
         out["save"] = await rec("save_database", database=db, comment="live test")
         await rec("close_database", database=db)
@@ -980,6 +981,22 @@ async def _namespace_cases(rec: Recorder, db: str, target: str) -> dict[str, Any
     out["sym"] = await rec.tool("rename_symbol", address=addr, new_name="net::g_cfg")
     out["sym_where"] = await where(addr)
     out["bad"] = await rec.tool("rename_symbol", address=addr, new_name="net::")
+    return out
+
+
+# x86 spellings Ghidra's assembler refuses as given (measured on 12.2); the call
+# keeps the symbol's own case.
+X86_LINES = ("nop", "mov rax, qword ptr [rbx]", "MOV RAX,QWORD PTR [RBX]", "push rbp", "RET")
+
+
+async def _assembly_cases(rec: Recorder, target: str) -> dict[str, Any]:
+    out = {
+        line: await rec.tool("assemble_instruction", address=target, instruction=line)
+        for line in X86_LINES
+    }
+    out["call"] = await rec.tool(
+        "assemble_instruction", address=target, instruction="call net::proto::parse2"
+    )
     return out
 
 
@@ -2059,3 +2076,18 @@ def test_qualified_names_create_namespaces(run):
     assert ns["sym"]["is_error"] is False, ns["sym"]
     assert ns["sym_where"] == ["g_cfg", "net"]
     assert ns["bad"]["is_error"] is True, ns["bad"]
+
+
+def test_x86_assembly_is_respelled(run):
+    asm = run["asm"]
+    for line in X86_LINES:
+        assert asm[line]["is_error"] is False, (line, asm[line])
+    assert asm["nop"]["assembled_as"] == ["nop -> NOP"]
+    assert asm["mov rax, qword ptr [rbx]"]["assembled_as"] == [
+        "mov rax, qword ptr [rbx] -> MOV RAX, qword ptr [RBX]"
+    ]
+    assert asm["MOV RAX,QWORD PTR [RBX]"]["assembled_as"] == [
+        "MOV RAX,QWORD PTR [RBX] -> MOV RAX,qword ptr [RBX]"
+    ]
+    assert asm["RET"]["assembled_as"] == []
+    assert asm["mov rax, qword ptr [rbx]"]["assembled_bytes"] == "488b03"
