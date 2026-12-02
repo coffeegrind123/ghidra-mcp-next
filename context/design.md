@@ -363,6 +363,15 @@ decompile cache (keyed by it) emptied, and the next decompile of a 7 KB /bin/ls
 function cost 1.25 s instead of 0.006 s. `_transaction` now commits a transaction that
 changed nothing, and still aborts one that changed something.
 
+## Code creation
+
+`CreateFunctionCmd` never disassembles: on undefined bytes its body is the entry byte
+(`CreateFunctionCmd.getFunctionBody`). A 104-byte /bin/ls function rebuilt with
+`disassemble_at` + `create_function` came back 2 bytes long; a follow-flow
+`DisassembleCommand(entry, null, true)` first rebuilt it whole (203/203 on another).
+create_function now disassembles following the flow when the entry has no instruction;
+`disassemble_at(flow="follow")` does the same without a function.
+
 ## Closing with unsaved changes
 
 Reproduced on 12.2: rename, delete the project's `.rep`, close_database returned
