@@ -243,6 +243,9 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["asm"] = await _assembly_cases(rec, out["code_target"])
         out["callproto"] = await _call_prototype_cases(rec, db)
         out["xref_op"] = await _xref_operand_cases(rec, db)
+        out["padding"] = await _patch_padding_cases(
+            rec, db, exclude={first["start"], second["start"], out["callproto"]["pick"]["caller"]}
+        )
 
         out["save"] = await rec("save_database", database=db, comment="live test")
         await rec("close_database", database=db)
@@ -1089,6 +1092,37 @@ async def _xref_operand_cases(rec: Recorder, db: str) -> dict[str, Any]:
     return out
 
 
+# Two 5-byte calls in functions other than the excluded ones, to NOP out.
+FIVE_BYTE_CALLS = """
+exclude = set(EXCLUDE)
+fm = program.getFunctionManager()
+found = []
+for ins in program.getListing().getInstructions(True):
+    f = fm.getFunctionContaining(ins.getAddress())
+    if f is None or "0x%x" % f.getEntryPoint().getOffset() in exclude:
+        continue
+    if ins.getFlowType().isCall() and ins.getLength() == 5:
+        if not any(x["function"] == "0x%x" % f.getEntryPoint().getOffset() for x in found):
+            found.append({"call": "0x%x" % ins.getAddress().getOffset(),
+                          "function": "0x%x" % f.getEntryPoint().getOffset()})
+    if len(found) == 2:
+        return found
+"""
+
+
+async def _patch_padding_cases(rec: Recorder, db: str, exclude: set[str]) -> dict[str, Any]:
+    code = FIVE_BYTE_CALLS.replace("EXCLUDE", repr(sorted(e.lower() for e in exclude)))
+    padded, bare = (await rec("execute", database=db, read_only=True, code=code))["result"]
+    out: dict[str, Any] = {"padded_at": padded, "bare_at": bare}
+    out["padded"] = await rec.tool("patch_instruction", address=padded["call"], instruction="nop")
+    out["padded_c"] = await rec.tool("decompile_function", address=padded["function"])
+    out["bare"] = await rec.tool(
+        "patch_instruction", address=bare["call"], instruction="NOP", pad="none"
+    )
+    out["bare_c"] = await rec.tool("decompile_function", address=bare["function"])
+    return out
+
+
 # x86 spellings Ghidra's assembler refuses as given (measured on 12.2); the call
 # keeps the symbol's own case.
 X86_LINES = ("nop", "mov rax, qword ptr [rbx]", "MOV RAX,QWORD PTR [RBX]", "push rbp", "RET")
@@ -1717,7 +1751,10 @@ def test_list_filters(run):
     assert [int(a, 16) for a in pat["found"]] == [int(pat["pattern"]["address"], 16)], pat
     patch = x["patch_assembly"]["result"]
     assert patch["dry"] == "90c3", patch
-    assert patch["patched"]["new_bytes"] == "90c3" and len(patch["patched"]["listing"]) == 2
+    patched = patch["patched"]
+    # Anything left of an instruction the patch cut into is padded with NOPs.
+    assert patched["new_bytes"] == "90c3" + "90" * patched["padding"], patched
+    assert len(patched["listing"]) == 2 + patched["padding"]
     assert patch["at"] == ["NOP", "RET"], patch
     inferred = x["infer_structure"]["result"]
     first, again = inferred["first"], inferred["again"]
@@ -2221,3 +2258,18 @@ def test_xref_goes_on_the_memory_operand(run):
     assert xo["auto"]["operand_index"] == xo["pick"]["operand"], xo
     assert xo["explicit"]["operand_index"] == 0
     assert xo["out_of_range"]["error_type"] == "InvalidArgument", xo["out_of_range"]
+
+
+def test_short_patch_is_padded_with_nops(run):
+    pad = run["padding"]
+    padded = pad["padded"]
+    assert padded["is_error"] is False, padded
+    assert padded["assembled_as"] == ["nop -> NOP"]
+    assert (padded["length"], padded["padding"], padded["new_bytes"]) == (5, 4, "90" * 5)
+    assert len(padded["listing"]) == 5 and padded["warnings"] == []
+    assert "bad instruction" not in pad["padded_c"]["decompiled_code"]
+    # Control: without padding the call's last 4 bytes stop the decompiler.
+    bare = pad["bare"]
+    assert (bare["length"], bare["padding"]) == (1, 0), bare
+    assert any("undecodable" in w for w in bare["warnings"]), bare
+    assert "bad instruction" in pad["bare_c"]["decompiled_code"]
