@@ -1054,22 +1054,28 @@ async def _call_prototype_cases(rec: Recorder, db: str) -> dict[str, Any]:
     return out
 
 
-# An instruction with a memory operand past operand 0 and no references, plus how
-# Ghidra's own analysis places references on such operands (the control).
+# An instruction whose first operand that addresses anything is a memory operand
+# past operand 0, with no references, plus how Ghidra's own analysis places
+# references on such instructions (the control). Ghidra puts a READ on the memory
+# operand but a pointer-valued PARAM or DATA reference on an "ADDR | REG"
+# destination (LEA R9,[RBP + -0xe0]), so the control counts references on any
+# operand typed dynamic or address, which is the set the tool picks from.
 XREF_OPERAND_PICK = """
 from ghidra.program.model.lang import OperandType
 from ghidra.program.model.symbol import SourceType
 pick, on_mem, total = None, 0, 0
 for ins in program.getListing().getInstructions(True):
-    mem = [i for i in range(ins.getNumOperands()) if OperandType.isDynamic(ins.getOperandType(i))]
+    kinds = [ins.getOperandType(i) for i in range(ins.getNumOperands())]
+    mem = [i for i, k in enumerate(kinds) if OperandType.isDynamic(k)]
     if not mem or mem[0] == 0:
         continue
+    addressing = [i for i, k in enumerate(kinds) if OperandType.isDynamic(k) or OperandType.isAddress(k)]
     refs = [r for r in ins.getReferencesFrom() if r.getReferenceType().isData()
             and r.getSource() != SourceType.USER_DEFINED]
     for r in refs:
         total += 1
-        on_mem += r.getOperandIndex() == mem[0]
-    if pick is None and not list(ins.getReferencesFrom()):
+        on_mem += r.getOperandIndex() in addressing
+    if pick is None and addressing[0] == mem[0] and not list(ins.getReferencesFrom()):
         pick = {"address": "0x%x" % ins.getAddress().getOffset(), "operand": mem[0],
                 "text": str(ins)}
 target = program.getListing().getDefinedData(True).next().getAddress()
@@ -2252,7 +2258,8 @@ def test_call_site_prototype(run):
 
 def test_xref_goes_on_the_memory_operand(run):
     xo = run["xref_op"]
-    # Control: Ghidra's analysis puts data references on the memory operand.
+    # Control: Ghidra's analysis puts data references on an operand that addresses
+    # memory or holds an address (measured: every one on two /bin/true builds).
     assert xo["total"] > 0 and xo["on_mem"] / xo["total"] > 0.9, xo
     assert xo["auto"]["is_error"] is False, xo["auto"]
     assert xo["auto"]["operand_index"] == xo["pick"]["operand"], xo

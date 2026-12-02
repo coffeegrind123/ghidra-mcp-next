@@ -185,9 +185,19 @@ def test_arm_assembly_is_respelled(run):
 
 @pytest.mark.skipif(not shutil.which("objcopy"), reason="objcopy not installed")
 def test_analyzer_errors_reach_the_caller(run):
-    expected = "Error during DWARFAnalyzer import: Unsupported unitType 3, DW_UT_partial"
+    # 12.0.3 puts the exception's class between the two: "...import:
+    # ghidra.app.util.bin.format.dwarf.DWARFException: Unsupported unitType 3, ...".
+    head, tail = "Error during DWARFAnalyzer import: ", "Unsupported unitType 3, DW_UT_partial"
+
+    def is_partial_error(line: str) -> bool:
+        return line.startswith(head) and line.endswith(tail)
+
     assert run["partial"]["status"] == "ready", run["partial"]
-    assert f"Analysis log: {expected}" in run["partial"]["warnings"], run["partial"]
+    log = [w.removeprefix("Analysis log: ") for w in run["partial"]["warnings"]]
+    assert any(
+        w != line and is_partial_error(line)
+        for w, line in zip(run["partial"]["warnings"], log, strict=True)
+    ), run["partial"]
     rerun = run["partial_rerun"]
     assert rerun["is_error"] is False, rerun
-    assert rerun["messages"] == [expected], rerun
+    assert len(rerun["messages"]) == 1 and is_partial_error(rerun["messages"][0]), rerun
