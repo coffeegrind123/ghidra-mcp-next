@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
@@ -48,6 +48,10 @@ class PatchAsmResult(BaseModel):
     new_bytes: str = Field(description="New bytes (hex).")
     length: int = Field(description="Total length in bytes.")
     patched: bool = Field(description="Whether bytes were patched.")
+    padding: int = Field(
+        default=0,
+        description="NOP bytes added after the patch to fill the last instruction it cut into.",
+    )
     assembled_as: list[str] = Field(
         default_factory=list,
         description="Lines the assembler only took respelled, as 'given -> assembled'.",
@@ -100,6 +104,13 @@ def _assemble_lines(program, addr, lines: list[str]) -> tuple[bytes, list[str], 
         if used != line:
             respelled.append(f"{line} -> {used}")
     return out, used_lines, respelled
+
+
+def _nop_padding(program, start, length: int) -> tuple[list[str], int]:
+    """NOP lines filling *length* bytes from *start*, and how many bytes they cover."""
+    nop, spelled = _assemble_any(program, start, "nop")
+    count = length // len(nop)
+    return [spelled] * count, count * len(nop)
 
 
 # Words x86 operands use that Ghidra spells in lower case even though x86
@@ -261,21 +272,56 @@ def register(mcp: FastMCP) -> None:
     def patch_instruction(
         address: Address,
         instruction: Instructions,
+        pad: Annotated[
+            Literal["nop", "none"],
+            Field(
+                description=(
+                    "When the patch ends inside an instruction it overwrites: 'nop' fills "
+                    "the rest of that instruction with NOPs; 'none' leaves those bytes "
+                    '(undecodable, so the decompiler stops there) and warns. Example: "nop"'
+                )
+            ),
+        ] = "nop",
     ) -> PatchAsmResult:
         """Assemble instructions and overwrite the bytes at an address with them.
 
         Destructive: the bytes are replaced and the new instructions are
-        disassembled in place (code units they overlap are cleared first). Use
-        assemble_instruction for a dry run, patch_bytes for raw hex. Returns
-        address, instruction, old_bytes, new_bytes, length, patched, listing
-        (the instructions now there) and warnings (e.g. a relocation overlapped).
+        disassembled in place (code units they overlap are cleared first). A patch
+        shorter than what it overwrites ("nop" over a 5-byte call) is padded with
+        NOPs to the next instruction boundary. Use assemble_instruction for a dry
+        run, patch_bytes for raw hex. Returns address, instruction, old_bytes,
+        new_bytes, length, patched, padding, listing (the instructions now there)
+        and warnings (e.g. a relocation overlapped).
         """
         from ghidra.app.plugin.assembler import Assemblers  # noqa: PLC0415
 
         program = session.program
         addr = resolve_address(address)
         assembled, used, respelled = _assemble_lines(program, addr, _lines(instruction))
-        old_bytes = _read_bytes_hex(program, addr, len(assembled))
+        warnings: list[str] = []
+
+        # A cut instruction leaves its tail as undecodable bytes: the decompiler
+        # then stops with "bad instruction data" (measured on 12.2, NOP over CALL).
+        end = addr.add(len(assembled))
+        cut = program.getListing().getInstructionContaining(end)
+        tail = 0
+        if cut is not None and cut.getAddress().compareTo(end) < 0:
+            tail = int(cut.getMaxAddress().subtract(end)) + 1
+        padding = 0
+        if tail and pad == "nop":
+            nops, padding = _nop_padding(program, end, tail)
+            used = used + nops
+            if padding < tail:
+                warnings.append(
+                    f"{tail - padding} byte(s) of {cut} at {format_address(cut.getAddress().getOffset())} "
+                    "are left as they were: no whole NOP fits."
+                )
+        elif tail:
+            warnings.append(
+                f"The patch ends inside {cut} at {format_address(cut.getAddress().getOffset())}; "
+                f"its last {tail} byte(s) are left undecodable (pad='nop' fills them)."
+            )
+        old_bytes = _read_bytes_hex(program, addr, len(assembled) + padding)
 
         listing: list[str] = []
         tx = program.startTransaction("Patch assembly")
@@ -295,10 +341,11 @@ def register(mcp: FastMCP) -> None:
             address=format_address(addr.getOffset()),
             instruction=instruction,
             old_bytes=old_bytes,
-            new_bytes=assembled.hex(),
-            length=len(assembled),
+            new_bytes=_read_bytes_hex(program, addr, len(assembled) + padding),
+            length=len(assembled) + padding,
             patched=True,
+            padding=padding,
             assembled_as=respelled,
             listing=listing,
-            warnings=relocation_warnings(program, addr, len(assembled)),
+            warnings=warnings + relocation_warnings(program, addr, len(assembled) + padding),
         )

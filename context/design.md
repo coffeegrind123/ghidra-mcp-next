@@ -390,6 +390,11 @@ case most register names use, x86 size words lower case), then without spaces af
 commas, and report `assembled_as`. `push`/`pop` are not in Ghidra's ARM grammar
 (`stmdb sp!,{r4,lr}` is): aliases are not translated.
 
+A patch shorter than what it overwrites (NOP over a 5-byte CALL) left 4 undecodable
+bytes and the decompiler stopped with "Control flow encountered bad instruction data".
+patch_instruction pads to the end of the cut instruction with NOPs (`pad="none"` keeps
+the old behaviour and warns).
+
 ## Closing with unsaved changes
 
 Reproduced on 12.2: rename, delete the project's `.rep`, close_database returned
