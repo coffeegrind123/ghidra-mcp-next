@@ -860,6 +860,25 @@ class TestBackgroundAnalysis:
         assert status["warnings"] == ["deadline hit"]
         assert status["analyzed"] is False
 
+    @pytest.mark.asyncio
+    async def test_analysis_log_lines_become_warnings(self):
+        """Lines analyzers wrote to Ghidra's analysis log reach wait_for_analysis."""
+        pool = _setup_pool([])
+        worker = _add_worker(pool, "db1", {})
+        done = _ok_result(
+            {
+                "status": "analysis_complete",
+                "messages": ["Error during DWARFAnalyzer import: Unsupported unitType 3"],
+            }
+        )
+        pool.proxy_to_worker = AsyncMock(side_effect=[done, _ok_result({})])
+
+        await pool._background_analysis(worker, mcp_session=None)
+
+        assert worker.analysis_error is None
+        expected = ["Analysis log: Error during DWARFAnalyzer import: Unsupported unitType 3"]
+        assert pool._worker_status(worker, status="ready")["warnings"] == expected
+
 
 # ---------------------------------------------------------------------------
 # close_for_session
