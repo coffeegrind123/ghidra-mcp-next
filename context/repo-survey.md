@@ -332,6 +332,12 @@ execute); `decomp.writeback.params` (the Parameter ID path measured harmful);
 `patch.branch_invert` (x86/AArch64 table only); the rest is covered (list kept in the
 session's research notes: pcode, layout, external, reference, metadata, task groups).
 
+MAYBE measured and ported (12.2, 2026-12-01): uninitialized and volatile memory blocks.
+Time and size do not differ (256 MB: <5 ms, 0.64-0.72 MB on disk), but a zero-filled
+`R--` block folds a peripheral read into 0 (`return 0;`). create_memory_block
+`contents`/`volatile` plus a warning, set_memory_block_permissions `volatile`
+(design.md "Peripheral memory blocks").
+
 ## akiselev/ghidra-cli and spellsa/ghidra-agent-cli-py (GPL-3.0, ideas only)
 
 Read at b03db36f243330130c864396eff5249cefa6a172 and
