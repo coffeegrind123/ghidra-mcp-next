@@ -50,10 +50,13 @@ def set_main_executor(executor: concurrent.futures.Executor) -> None:
 # can serve several databases (programs of one locked project), so every call
 # names the one it is for.
 DATABASE_META_KEY = "re_mcp/database"
+# The supervisor's id for one routed call, so the worker's job list (list_jobs)
+# can be matched to the client that made the call.
+CALL_META_KEY = "re_mcp/call"
 
 
-def request_database() -> str:
-    """The database id in the current MCP request's _meta, or "" outside one."""
+def _request_meta(key: str) -> str:
+    """A string from the current MCP request's _meta, or "" outside one."""
     try:
         from fastmcp.server.dependencies import get_context  # noqa: PLC0415
 
@@ -62,8 +65,18 @@ def request_database() -> str:
         return ""
     if meta is None:
         return ""
-    value = (meta.model_extra or {}).get(DATABASE_META_KEY)
+    value = (meta.model_extra or {}).get(key)
     return value if isinstance(value, str) else ""
+
+
+def request_database() -> str:
+    """The database id in the current MCP request's _meta, or "" outside one."""
+    return _request_meta(DATABASE_META_KEY)
+
+
+def request_call() -> str:
+    """The supervisor's call id in the current MCP request's _meta, or ""."""
+    return _request_meta(CALL_META_KEY)
 
 
 async def dispatch_to_main(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

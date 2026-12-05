@@ -52,9 +52,17 @@ if TYPE_CHECKING:
 
 from re_mcp import catalog_cache, ensure_run_id, resolve_log_file
 from re_mcp.backend import Backend
-from re_mcp.context import notify_resources_changed, try_get_context
+from re_mcp.context import notify_resources_changed, try_get_context, try_get_session_id
 from re_mcp.exceptions import BackendError
-from re_mcp.helpers import DATABASE_META_KEY
+from re_mcp.helpers import CALL_META_KEY, DATABASE_META_KEY
+from re_mcp.jobs import (
+    JOBS_TIMEOUT_S,
+    CallRecord,
+    describe,
+    new_call_id,
+    rows,
+    run_with_progress,
+)
 from re_mcp.transforms import unwrap_auto_wrapped
 
 log = logging.getLogger(__name__)
@@ -516,7 +524,19 @@ class RoutingTool(Tool):
         # above would already have failed for a worker being shut down.
         self._provider.attach_current_session(worker)
 
-        result = await self._provider.proxy_to_worker(worker, self.name, arguments)
+        call_id = new_call_id()
+        task = asyncio.create_task(
+            self._provider.proxy_to_worker(worker, self.name, arguments, call_id=call_id)
+        )
+        report = _progress_reporter(try_get_context())
+        if report is None:
+            result = await task
+        else:
+            # Progress names what the call waits behind (re_mcp.jobs).
+            await run_with_progress(
+                task, report, lambda: self._provider.describe_call(worker, call_id)
+            )
+            result = task.result()
         enriched = _enrich_result(result, worker.database_id)
 
         if enriched.isError:
@@ -526,6 +546,23 @@ class RoutingTool(Tool):
             content=enriched.content,
             structured_content=enriched.structuredContent,
         )
+
+
+def _progress_reporter(ctx: Any):
+    """A progress sender for *ctx*'s request, or None if the client asked for none."""
+    if ctx is None:
+        return None
+    try:
+        meta = ctx.request_context.meta
+    except Exception:
+        return None
+    if meta is None or meta.progressToken is None:
+        return None
+
+    async def report(progress: float, message: str | None) -> None:
+        await ctx.report_progress(progress, None, message)
+
+    return report
 
 
 # ---------------------------------------------------------------------------
@@ -902,6 +939,8 @@ class WorkerPoolProvider(Provider):
         self._routing_templates: list[RoutingTemplate] = []
         self._bootstrapped = False
         self._registered_sessions: set[str] = set()
+        # Routed calls sent to a worker and not yet returned, by call id (re_mcp.jobs).
+        self._calls: dict[str, CallRecord] = {}
 
     @property
     def uri_scheme(self) -> str:
@@ -2162,6 +2201,61 @@ class WorkerPoolProvider(Provider):
         """Count workers that are not DEAD (includes STARTING)."""
         return sum(1 for w in self._workers.values() if w.state != WorkerState.DEAD)
 
+    async def worker_jobs(self, worker: Worker) -> dict[str, Any] | None:
+        """The worker process's running and queued jobs (its _jobs tool), or None.
+
+        Not a dispatch: it must not count as activity or wait for the worker's
+        main thread, which is what it reports on.
+        """
+        client = worker.client
+        if client is None or worker.state in _INACTIVE_STATES:
+            return None
+        try:
+            async with asyncio.timeout(JOBS_TIMEOUT_S):
+                result = await client.call_tool_mcp(
+                    "_jobs", {}, meta={DATABASE_META_KEY: worker.database_id}
+                )
+        except Exception:
+            log.debug("_jobs failed for %s", worker.database_id, exc_info=True)
+            return None
+        if result.isError:
+            return None
+        data = parse_result(result)
+        return data if "running" in data else None
+
+    async def describe_call(self, worker: Worker, call_id: str) -> str | None:
+        """A progress line for a call to *worker* that has not returned yet."""
+        snapshot = await self.worker_jobs(worker)
+        return describe(snapshot, call_id) if snapshot is not None else None
+
+    async def list_jobs(
+        self, database: str | None = None, *, caller_session_id: str | None = None
+    ) -> dict[str, Any]:
+        """Every worker process's jobs, one query per process (programs of a project share one).
+
+        *database* keeps only that database's jobs; a queued job's ``behind``
+        can still name another database of the same process.
+        """
+        hosts: dict[int, Worker] = {}
+        for w in self._workers.values():
+            if w.client is not None and w.state not in _INACTIVE_STATES:
+                hosts.setdefault(id(w.client), w)
+        workers = list(hosts.values())
+        snapshots = await asyncio.gather(*(self.worker_jobs(w) for w in workers))
+        jobs: list[dict[str, Any]] = []
+        unanswered: list[str] = []
+        for w, snapshot in zip(workers, snapshots, strict=True):
+            if snapshot is None:
+                unanswered.append(w.database_id)
+                continue
+            jobs.extend(rows(snapshot, self._calls, caller_session_id))
+        if database:
+            jobs = [j for j in jobs if j["database"] == database]
+        out: dict[str, Any] = {"jobs": jobs, "job_count": len(jobs)}
+        if unanswered:
+            out["unanswered"] = unanswered
+        return out
+
     def build_database_list(
         self,
         *,
@@ -2202,9 +2296,30 @@ class WorkerPoolProvider(Provider):
         worker: Worker,
         tool_name: str,
         arguments: dict[str, Any],
+        *,
+        call_id: str | None = None,
     ) -> types.CallToolResult:
-        """Dispatch a tool call to a worker with standard error handling."""
+        """Dispatch a tool call to a worker with standard error handling.
+
+        The call carries *call_id* (a new one if None) so the worker's job list
+        can be matched to the calling session (list_jobs, describe_call).
+        """
         log.debug("proxy_to_worker: %s -> %s(%s)", worker.database_id, tool_name, arguments)
+        call_id = call_id or new_call_id()
+        self._calls[call_id] = CallRecord(
+            call=call_id,
+            session_id=try_get_session_id(),
+            tool=tool_name,
+            database=worker.database_id,
+        )
+        try:
+            return await self._proxy_call(worker, tool_name, arguments, call_id)
+        finally:
+            self._calls.pop(call_id, None)
+
+    async def _proxy_call(
+        self, worker: Worker, tool_name: str, arguments: dict[str, Any], call_id: str
+    ) -> types.CallToolResult:
         async with worker.dispatch():
             client = worker.client
             if client is None:
@@ -2217,7 +2332,9 @@ class WorkerPoolProvider(Provider):
                 )
             try:
                 result = await client.call_tool_mcp(
-                    tool_name, arguments, meta={DATABASE_META_KEY: worker.database_id}
+                    tool_name,
+                    arguments,
+                    meta={DATABASE_META_KEY: worker.database_id, CALL_META_KEY: call_id},
                 )
                 log.debug("proxy_to_worker: %s.%s completed", worker.database_id, tool_name)
                 return result

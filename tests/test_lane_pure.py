@@ -116,7 +116,7 @@ async def _started(tools: Tools, name: str) -> None:
     main = threading.main_thread().ident
     for _ in range(500):
         running, _queued = cancel.main_state(main)
-        if running is not None and getattr(running, "name", None) == name:
+        if running is not None and running.tool == name:
             return
         await asyncio.sleep(0.005)
     raise AssertionError(f"{name} never started")
@@ -131,21 +131,12 @@ def _clean_jobs():
     cancel._pending.clear()
 
 
-@pytest.fixture(autouse=True)
-def call(monkeypatch):
-    """Give each Job the tool's name, so a test can wait for a given one to start."""
-    current_tool: contextvars.ContextVar[str] = contextvars.ContextVar("tool", default="")
-    original_init = cancel.Job.__init__
-
-    def init(self, database, read_only=False):
-        original_init(self, database, read_only)
-        self.name = current_tool.get()
-
-    monkeypatch.setattr(cancel.Job, "__init__", init)
+@pytest.fixture
+def call():
+    """Call *tool* as a job of database *key*; the job carries the tool's name."""
 
     async def call(key, tool):
         _key.set(key)
-        current_tool.set(tool.__name__)
         return await call_ghidra(tool)
 
     return call

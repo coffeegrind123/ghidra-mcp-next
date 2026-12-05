@@ -391,6 +391,10 @@ MAYBE, measurement named:
   decompiler per reader, locked scratch caches); reads only, writes stay serial.
 - Job visibility (`jobs` with queue position, blocked_by): two clients on one project,
   one running a long script; does the other's call time out or look hung?
+  Measured 2026-12-05 (12.2, `probe_jobs.py`): it does not time out (SSE pings every
+  15 s keep the proxy's 300 s read timeout from firing), but it looks hung: no
+  progress, nothing names the job ahead. PORT done: progress naming what a call waits
+  behind, and `list_jobs` (design.md "Job visibility").
 - Decompile payload limit: SKIP, measured 2026-12-01 on 12.2
   (`context/measure/probes/probe_payload.py`). The 50 largest functions of libcrypto.so.3
   (up to 30 KB) and stripped libsqlite3 3.46.1 (sqlite3VdbeExec, 34.5 KB): 100 of 100

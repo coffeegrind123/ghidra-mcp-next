@@ -90,6 +90,10 @@ The backend's `Server` subclass (`GhidraServer`) wraps every sync tool and resou
 
 One exception: while the main thread is busy, a read-only tool call can run on a second thread, the read lane (`re_mcp_ghidra.lane`). `call_ghidra` sends it there only when the job running on the main thread and every job queued ahead of it are reads, or belong to another database; a write waits on the main thread until the lane has finished the reads of its database that were sent before it. So reads never overtake or overlap a write to their program. Session scope (`session.scope`) and cancel bookkeeping (`re_mcp_ghidra.cancel`) are per thread, and the lane has its own decompiler per session. Read-only tools that keep unlocked per-program state (`Session.scratch`) or open a transaction are listed in `lane.MAIN_ONLY`; `tests/test_lane_pure.py` finds such tools in the source and fails when one is missing from the list. Measured on libsqlite3 (12.2): a `get_function` sent 1 s into a 24-28 s `decompile_functions` used to wait 23 s and now answers at once.
 
+### Job visibility
+
+A call can wait behind another client's long call on the same worker. The supervisor tags each routed call with an id (`re_mcp/call` in `_meta`); the worker's internal `_jobs` tool, answered on its MCP thread while the main thread is busy, lists the job running on each thread and each thread's queue (`cancel.snapshot`). `RoutingTool.run` sends a progress notification every 5 s while a call has not returned, if the client gave a progress token, naming what it waits behind; the `list_jobs` tool shows every worker's jobs and marks the caller's own (`re_mcp.jobs`).
+
 ### Engine bootstrap
 
 Each backend provides a `bootstrap()` function (in `<backend>.__init__`) that initializes the analysis engine before any engine-specific imports. Only worker processes call `bootstrap()` — the supervisor never does.
@@ -243,6 +247,7 @@ The default limit is 100 for most tools. Some tools use smaller defaults: 50 for
 | `supervisor.py` | Main entry point — creates `ProxyMCP(FastMCP)` with `WorkerPoolProvider`, registers generic management tools. CLI dispatches to direct stdio (default), proxy, daemon, or stop mode |
 | `daemon.py` | Persistent streamable HTTP daemon — runs `ProxyMCP` with bearer token auth and state file for proxy discovery. Workers survive client reconnections |
 | `proxy.py` | Stdio-to-HTTP bridge — auto-spawns the daemon if needed, then forwards MCP messages bidirectionally between stdio and the daemon's HTTP endpoint |
+| `jobs.py` | Job visibility — call ids, `list_jobs` rows, and the progress lines a waiting routed call sends (`run_with_progress`) |
 | `catalog_cache.py` | On-disk cache of the worker catalog (tool/resource/template schemas), keyed by everything that shapes it, so `tools/list` needs no worker |
 | `worker_provider.py` | `WorkerPoolProvider(Provider)` — manages worker subprocesses, exposes tools via `RoutingTool(Tool)` and resources via `RoutingTemplate(ResourceTemplate)` through the native provider chain |
 | `backend.py` | `Backend` protocol and `BackendInfo` dataclass — the Ghidra backend implements this and registers via `re_mcp.backends` entry points |

@@ -407,10 +407,12 @@ DEFAULT_BLOCKED_TOOLS = frozenset(
 
 
 async def _forward(ctx: Context, tool_name: str, params: dict[str, Any]) -> dict[str, Any]:
-    """Call the worker side of batch/execute, keeping the client alive meanwhile."""
-    task = asyncio.create_task(_safe_call_tool(ctx, tool_name, params))
-    await run_with_heartbeat(task, ctx)
-    result = task.result()
+    """Call the worker side of batch/execute.
+
+    The routed call sends the progress that keeps the client alive meanwhile
+    (RoutingTool, re_mcp.jobs), naming what it waits behind.
+    """
+    result = await _safe_call_tool(ctx, tool_name, params)
     if not isinstance(result, dict):
         raise BackendError(f"{tool_name} returned no data: {result!r}", error_type="Failed")
     return result

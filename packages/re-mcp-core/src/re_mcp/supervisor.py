@@ -243,6 +243,30 @@ class ProxyMCP(FastMCP):
             """
             return pool.build_database_list(caller_session_id=try_get_session_id())
 
+        @self.tool(annotations={"title": "List Jobs", "readOnlyHint": True})
+        async def list_jobs(
+            database: Annotated[
+                str,
+                Field(
+                    description=(
+                        "Only this database's jobs; empty for every worker's. "
+                        'Example: "server_dll"'
+                    )
+                ),
+            ] = "",
+        ) -> dict:
+            """List what each worker is running and what waits behind it.
+
+            Use when a call seems slow or hung: programs of one project share one
+            worker, which runs one call at a time (reads may run beside it), so a
+            call can wait behind another client's long one. Returns {jobs:
+            [{database, tool, state ("running" or "queued"), thread ("main" or
+            "lane"), seconds, read_only, mine, position and behind {tool,
+            database, seconds} when queued}], job_count, unanswered (workers that
+            did not answer)}.
+            """
+            return await pool.list_jobs(database or None, caller_session_id=try_get_session_id())
+
         @self.tool(annotations={"title": "Wait for Analysis", "readOnlyHint": True})
         async def wait_for_analysis(
             database: Annotated[

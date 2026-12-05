@@ -461,6 +461,41 @@ even read_only execute, which opens a transaction), and `MAIN_ONLY`.
 With the lane, the same `get_function` answered at once beside a 27.8 s
 `decompile_functions` (`probe_wait.py`, 12.2).
 
+## Job visibility
+
+Measured 2026-12-05 (12.2, `probe_jobs.py`): two clients through `proxy` on one
+daemon and one database, client A running a long `execute`. Client B's queued
+`execute` and `call(list_functions)` waited 27 s and 57 s and then succeeded, so
+nothing times out: the proxy's 300 s httpx read timeout never fires because
+sse_starlette sends an SSE ping every 15 s (control: the timeout patched to 5 s lost a
+`wait_for_analysis` answer and the client hung; at 20 s nothing was lost). But B got
+no progress for the whole wait, and `list_databases` showed nothing about A's job.
+Only batch, execute, save/close_database and import_directory sent heartbeats, so a
+client whose request timeout resets on progress gave up on any other long or
+queued call.
+
+`re_mcp.jobs`: the supervisor tags every routed call with an id
+(`re_mcp/call` in `_meta`, `proxy_to_worker`), and the worker's `cancel.Job` keeps
+it with the tool name and times. The worker's `_jobs` tool returns
+`cancel.snapshot`: the job running on each thread (main, lane) and each thread's
+queue in order; it is async, so the MCP thread answers it while the main thread is
+busy, like `_cancel`. `RoutingTool.run` (every routed call, `call`, and the worker
+side of batch/execute) sends progress every 5 s when the client gave a progress
+token, with a message from that snapshot: "queued 1st on the main thread, behind
+execute on 'true' (running 41 s)". batch/execute's own heartbeat is gone: two
+senders on one token would repeat progress values. `list_jobs` queries each worker
+process once (programs of a project share one) and marks the caller's calls
+(`mine`); other clients' session ids are never shown.
+
+Found on the way: a queued job whose future was cancelled (a client's cancel, or a
+cancel by database) never ran, so it stayed in `cancel._pending`, and
+`lane.choose_lane` kept seeing a write ahead of every read of its database: those
+reads never used the lane again. `cancel.discard` takes it out when its future is
+cancelled.
+
+Not fixed: on a loaded host a cold daemon start took more than the proxy's 15 s
+`_DAEMON_STARTUP_TIMEOUT`; the first proxy fails, the daemon still comes up.
+
 ## Language upgrade on open
 
 `consume_program` upgrades a program saved by an older Ghidra in memory: x86 is

@@ -36,6 +36,8 @@ LANE_THREAD_NAME = "read-lane"
 
 # Tool attribute set at registration (GhidraServer.tool): the tool reads only.
 READ_ONLY_ATTR = "_re_mcp_read_only"
+# Tool attribute: the tool's registered name (the function may be a wrapper).
+TOOL_ATTR = "_re_mcp_tool"
 # Tool attribute: the tool may run on the lane (read-only, and nothing it uses is
 # tied to the main thread or to an unlocked per-program cache).
 LANE_ATTR = "_re_mcp_lane"

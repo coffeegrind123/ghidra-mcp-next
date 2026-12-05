@@ -29,6 +29,7 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import threading
+import time
 
 from re_mcp_ghidra.exceptions import GhidraError
 
@@ -38,9 +39,17 @@ log = logging.getLogger(__name__)
 class Job:
     """One tool call's work on the main thread or the read lane."""
 
-    def __init__(self, database: str, read_only: bool = False) -> None:
+    def __init__(
+        self, database: str, read_only: bool = False, tool: str = "", call: str = ""
+    ) -> None:
         self.database = database
         self.read_only = read_only
+        # The tool, and the supervisor's id for the call (re_mcp.helpers.CALL_META_KEY):
+        # what snapshot() reports, so a waiting client can see what it waits behind.
+        self.tool = tool
+        self.call = call
+        self.submitted_at = time.monotonic()
+        self.started_at: float | None = None
         self.lane = False
         self.cancelled = False
         self.monitors: list = []
@@ -73,6 +82,7 @@ def started(job: Job) -> None:
     with _lock:
         if job in _pending:
             _pending.remove(job)
+        job.started_at = time.monotonic()
         _running[threading.get_ident()] = job
 
 
@@ -104,6 +114,48 @@ def main_state(main_ident: int) -> tuple[Job | None, list[Job]]:
     """The job running on the main thread and the main jobs queued, in order."""
     with _lock:
         return _running.get(main_ident), [j for j in _pending if not j.lane]
+
+
+def snapshot(main_ident: int) -> dict:
+    """The running and queued jobs, for the supervisor's list_jobs and progress.
+
+    Each thread (the main thread, the read lane) runs one job at a time and
+    keeps its own queue, so a queued job's position counts only the jobs ahead
+    of it on its thread.
+    """
+    now = time.monotonic()
+    with _lock:
+        running = list(_running.items())
+        pending = list(_pending)
+
+    def entry(job: Job, thread: str) -> dict:
+        return {
+            "call": job.call,
+            "tool": job.tool,
+            "database": job.database,
+            "read_only": job.read_only,
+            "thread": thread,
+        }
+
+    out_running = [
+        {
+            **entry(job, "main" if ident == main_ident else "lane"),
+            "seconds": round(now - (job.started_at or job.submitted_at), 1),
+        }
+        for ident, job in running
+    ]
+    out_queued = []
+    for thread, lane in (("main", False), ("lane", True)):
+        queue = [job for job in pending if job.lane is lane and not job.cancelled]
+        for position, job in enumerate(queue, start=1):
+            out_queued.append(
+                {
+                    **entry(job, thread),
+                    "position": position,
+                    "seconds": round(now - job.submitted_at, 1),
+                }
+            )
+    return {"running": out_running, "queued": out_queued}
 
 
 def cancel(database: str | None) -> dict:

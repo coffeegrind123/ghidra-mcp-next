@@ -80,12 +80,13 @@ async def call_ghidra(fn, *args, **kwargs):
     """
     import asyncio  # noqa: PLC0415
 
-    from re_mcp.helpers import main_executor, request_database  # noqa: PLC0415
+    from re_mcp.helpers import main_executor, request_call, request_database  # noqa: PLC0415
 
     from re_mcp_ghidra import cancel  # noqa: PLC0415
     from re_mcp_ghidra.lane import (  # noqa: PLC0415
         LANE_ATTR,
         READ_ONLY_ATTR,
+        TOOL_ATTR,
         choose_lane,
         is_lane_thread,
         lane,
@@ -96,7 +97,12 @@ async def call_ghidra(fn, *args, **kwargs):
         # Already inside a job (batch, execute, a tool calling another): keep its session.
         return fn(*args, **kwargs)
     key = request_database()
-    job = cancel.Job(key, read_only=bool(getattr(fn, READ_ONLY_ATTR, False)))
+    job = cancel.Job(
+        key,
+        read_only=bool(getattr(fn, READ_ONLY_ATTR, False)),
+        tool=getattr(fn, TOOL_ATTR, None) or getattr(fn, "__name__", ""),
+        call=request_call(),
+    )
 
     def run():
         cancel.started(job)

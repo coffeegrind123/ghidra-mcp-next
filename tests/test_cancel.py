@@ -71,6 +71,51 @@ def test_finished_job_is_no_longer_current():
     cancel.check()  # nothing running: no error
 
 
+def _hold(job: cancel.Job, ready: threading.Barrier, done: threading.Event) -> None:
+    cancel.started(job)
+    ready.wait()
+    done.wait()
+    cancel.finished(job)
+
+
+def test_snapshot_reports_each_thread_and_its_queue_in_order():
+    main = threading.main_thread().ident
+    long = cancel.Job("a", tool="decompile_functions", call="c1")
+    lane_read = cancel.Job("b", read_only=True, tool="get_function", call="c2")
+    lane_read.lane = True
+    first = cancel.Job("a", tool="rename_function", call="c3")
+    second = cancel.Job("b", tool="set_comment", call="c4")
+    queued_lane = cancel.Job("b", read_only=True, tool="list_strings", call="c5")
+    queued_lane.lane = True
+    for job in (first, queued_lane, second):
+        cancel.submitted(job, concurrent.futures.Future())
+    ready, done = threading.Barrier(2), threading.Event()
+    reader = threading.Thread(target=_hold, args=(lane_read, ready, done))
+    reader.start()
+    cancel.started(long)
+    ready.wait()
+    try:
+        snap = cancel.snapshot(main)
+    finally:
+        cancel.finished(long)
+        done.set()
+        reader.join()
+
+    running = {r["call"]: r for r in snap["running"]}
+    assert running["c1"]["thread"] == "main" and running["c1"]["tool"] == "decompile_functions"
+    assert running["c2"]["thread"] == "lane" and running["c2"]["read_only"] is True
+    queued = [(q["call"], q["thread"], q["position"]) for q in snap["queued"]]
+    assert queued == [("c3", "main", 1), ("c4", "main", 2), ("c5", "lane", 1)]
+    assert all(q["seconds"] >= 0 for q in snap["queued"])
+
+
+def test_snapshot_leaves_out_a_cancelled_queued_job():
+    job = cancel.Job("a", tool="rename_function", call="c1")
+    cancel.submitted(job, None)  # no future yet: cancel cannot drop it, only flag it
+    cancel.cancel("a")
+    assert cancel.snapshot(threading.main_thread().ident)["queued"] == []
+
+
 def test_dropped_job_leaves_the_queue():
     job = cancel.Job("a")
     future = concurrent.futures.Future()

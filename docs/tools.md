@@ -180,6 +180,7 @@ signature and documentation.
 | `execute` | yes | Run Python 3 against the open program, in ONE transaction. |
 | `import_directory` |  | Import every program in a directory into one project and link libraries. |
 | `list_databases` | yes | List the databases open in this server. |
+| `list_jobs` |  | List what each worker is running and what waits behind it. |
 | `list_project_files` | yes | List the folders and files stored in an existing Ghidra project. |
 | `list_repositories` |  | List the repositories on a Ghidra Server that the configured user can see. |
 | `list_repository_checkouts` |  | List every checkout in a repository (or folder), by anyone. |
