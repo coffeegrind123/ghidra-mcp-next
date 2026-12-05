@@ -16,6 +16,7 @@ import hashlib
 import inspect
 import logging
 import os
+import re
 import shutil
 import signal
 import time
@@ -128,6 +129,41 @@ def _warn_if_changed(path: str, prog, warnings: list[str]) -> None:
             "open_database with force_new=true imports the current file and discards "
             "the project's analysis and annotations."
         )
+
+
+# The language version a program was saved with, as its metadata spells it:
+# "x86:LE:64:default (4.6)".
+_STORED_LANGUAGE = re.compile(r"\((\d+\.\d+)\)\s*$")
+
+
+def _upgrade_warning(prog) -> str:
+    """Say so when opening upgraded the program, or "".
+
+    consume_program upgrades a program saved by an older Ghidra (its language,
+    say x86 4.6 from 12.0.3 to 4.9) in memory, and the program is changed right
+    after the open. Measured on 12.2 with a 4,279-function library: 8.2 s, and
+    every open repeats it until the program is saved. The domain file's metadata
+    keeps the stored language version until then.
+    """
+    if not prog.isChanged():
+        return ""
+    meta = prog.getDomainFile().getMetadata()
+    made = str(meta.get("Created With Ghidra Version") or "an older Ghidra")
+    stored = _STORED_LANGUAGE.search(str(meta.get("Language ID") or ""))
+    lang = prog.getLanguage()
+    now = f"{lang.getVersion()}.{lang.getMinorVersion()}"
+    what = "this program"
+    if stored and stored.group(1) != now:
+        what = f"this program's language {prog.getLanguageID()} from {stored.group(1)} to {now}"
+    domain_file = prog.getDomainFile()
+    keep = "save_database keeps the upgrade"
+    if domain_file.isVersioned() and not domain_file.isCheckedOut():
+        keep = "checking the file out and then save_database keep the upgrade"
+    return (
+        f"Opening upgraded {what} (made with Ghidra {made}). The upgrade is in memory "
+        f"only: {keep}; until then every open repeats it, which takes seconds on a "
+        "large program."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -264,6 +300,10 @@ class Session:
                     loader=loader,
                     loader_options=loader_options or {},
                 )
+
+            upgraded = _upgrade_warning(prog)
+            if upgraded:
+                warnings.append(upgraded)
 
             if run_auto_analysis:
                 outcome = analyze(prog)

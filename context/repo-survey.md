@@ -405,7 +405,8 @@ MAYBE, measurement named:
   after one save a reopen takes 2.0 s and is unchanged. Our default close_database
   saves, so a normal close keeps it; a killed worker, `save=False`, or a Ghidra
   Server file not checked out repeats it, and the caller is never told. PORT
-  candidate: an open warning naming the upgrade and that save_database keeps it.
+  done: an open warning naming the upgrade and that save_database keeps it
+  (design.md "Language upgrade on open").
 - Several addresses per decompiled line (each token's p-code target plus its
   statement's): count lines where ours gives one or none and theirs gives more, against
   the listing.
