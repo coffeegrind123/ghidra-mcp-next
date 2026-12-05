@@ -413,6 +413,29 @@ sampled function addresses had entries that include addr2line's file and line. G
 12.2 cannot read dwz DWARF at all (libcurl's: 804 partial units), so most distro debug
 packages give no lines. The PDB fixture maps pdbfix.c.
 
+## Decompiled line addresses
+
+`decompile_function(line_numbers=true)` gives each line `addresses`, every
+instruction start its tokens carry (min and max address; goto label tokens are left
+out because they carry the target, except on the label's own line "LAB_00104f53:"),
+and `address`, the lowest of them. Measured on
+12.2 and 12.0.3 (`probe_lineaddr.py`, stripped libsqlite3, 600 functions): 41-44% of
+lines with an address span several instructions, and the first token's address,
+which this used to report, was the lowest on only 3% of those: usually the
+statement's last instruction (the store).
+
+`set_decompiler_comment(line=)` still writes at the first token's address
+(`comment_anchors`). The decompiler prints a PRE comment before the first statement
+at or after the first p-code op at its address (`CommentSorter::findPosition`).
+Measured (`probe_linecomment.py`, 150 multi-instruction lines): directly above its
+line 138 times at the first token's address, 113 at the lowest, 136 at the root
+op's; single-instruction lines 132 of 150 on all three. Most misses are the second
+line of a wrapped condition, which no comment can sit above.
+
+`pyghidra.open_program` (GhidraProject) holds a batch transaction open, so a probe's
+aborted nested transaction keeps its edits: the comments piled up until the probe
+removed each one explicitly.
+
 ## Peripheral memory blocks
 
 Measured on 12.2 (`context/measure/probes/probe_memblk.py`, x86-64, a function adding

@@ -246,6 +246,7 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["padding"] = await _patch_padding_cases(
             rec, db, exclude={first["start"], second["start"], out["callproto"]["pick"]["caller"]}
         )
+        out["line_addrs"] = await _line_address_cases(rec, db)
 
         out["save"] = await rec("save_database", database=db, comment="live test")
         await rec("close_database", database=db)
@@ -1126,6 +1127,59 @@ async def _patch_padding_cases(rec: Recorder, db: str, exclude: set[str]) -> dic
         "patch_instruction", address=bare["call"], instruction="NOP", pad="none"
     )
     out["bare_c"] = await rec.tool("decompile_function", address=bare["function"])
+    return out
+
+
+# The largest plain function, its instruction starts, and per decompiled line the
+# address the first token carries (what decompile_function reported before).
+LINE_ADDRESS_PICK = """
+from ghidra.app.decompiler import DecompInterface, DecompileOptions
+from ghidra.app.decompiler.component import DecompilerUtils
+from ghidra.util.task import TaskMonitor
+fs = [f for f in program.getFunctionManager().getFunctions(True)
+      if not f.isThunk() and f.getBody().getNumAddresses() <= 4000]
+f = max(fs, key=lambda f: f.getBody().getNumAddresses())
+o = DecompileOptions()
+o.grabFromProgram(program)
+d = DecompInterface()
+d.setOptions(o)
+d.openProgram(program)
+r = d.decompileFunction(f, 60, TaskMonitor.DUMMY)
+d.dispose()
+first = []
+for line in DecompilerUtils.toLines(r.getCCodeMarkup()):
+    a = next((t.getMinAddress() for t in line.getAllTokens() if t.getMinAddress()), None)
+    first.append(a.getOffset() if a else None)
+starts = [i.getAddress().getOffset()
+          for i in program.getListing().getInstructions(f.getBody(), True)]
+return {"function": "0x%x" % f.getEntryPoint().getOffset(), "first": first, "starts": starts}
+"""
+
+
+async def _line_address_cases(rec: Recorder, db: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    pick = (await rec("execute", database=db, read_only=True, code=LINE_ADDRESS_PICK))["result"]
+    out["pick"] = pick
+    lines = await rec.tool("decompile_function", address=pick["function"], line_numbers=True)
+    out["lines"] = lines
+    # A line spanning several instructions, preferably one whose first token is not
+    # its lowest instruction: a comment set by its number goes on the first token's
+    # address, where the decompiler shows it above the line more often (design.md).
+    several = [ln for ln in lines["lines"] if len(ln.get("addresses", [])) > 1]
+    first = pick["first"]
+    target = next(
+        (ln for ln in several if first[ln["line"] - 1] != int(ln["addresses"][0], 16)),
+        several[0] if several else None,
+    )
+    out["target"] = target
+    if target is not None:
+        out["comment"] = await rec.tool(
+            "set_decompiler_comment",
+            address=pick["function"],
+            line=target["line"],
+            comment="line anchor",
+        )
+        out["after"] = await rec.tool("decompile_function", address=pick["function"])
     return out
 
 
@@ -2280,3 +2334,35 @@ def test_short_patch_is_padded_with_nops(run):
     assert (bare["length"], bare["padding"]) == (1, 0), bare
     assert any("undecodable" in w for w in bare["warnings"]), bare
     assert "bad instruction" in pad["bare_c"]["decompiled_code"]
+
+
+def test_decompiled_lines_carry_every_address(run):
+    x = run["line_addrs"]
+    starts = set(x["pick"]["starts"])
+    lines = x["lines"]["lines"]
+    assert len(lines) == len(x["pick"]["first"]), x["lines"]
+    spans_several = 0
+    starts_earlier = 0
+    for ln, first in zip(lines, x["pick"]["first"], strict=True):
+        addrs = [int(a, 16) for a in ln["addresses"]]
+        assert addrs == sorted(set(addrs)), ln
+        assert set(addrs) <= starts, ln
+        assert ln["address"] == (ln["addresses"][0] if addrs else ""), ln
+        if first is None or "goto" in ln["text"]:
+            continue
+        assert first in addrs, (ln, hex(first))
+        spans_several += len(addrs) > 1
+        starts_earlier += addrs[0] < first
+    # The first token's address is usually the statement's last instruction.
+    assert spans_several and starts_earlier, (spans_several, starts_earlier)
+
+
+def test_comment_by_line_goes_on_the_first_token(run):
+    x = run["line_addrs"]
+    assert x["target"] is not None, "no multi-instruction line in the largest function"
+    comment = x["comment"]
+    assert comment["is_error"] is False, comment
+    assert comment["placed_at_line"] == x["target"]["line"], comment
+    line = x["target"]["line"]
+    assert int(comment["address"], 16) == x["pick"]["first"][line - 1], (comment, x["target"])
+    assert "/* line anchor */" in x["after"]["decompiled_code"]

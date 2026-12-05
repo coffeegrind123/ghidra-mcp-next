@@ -58,7 +58,13 @@ class FunctionDetail(BaseModel):
 
 class DecompiledLine(BaseModel):
     line: int = Field(description="Line number, from 1.")
-    address: str = Field(description="Address the line's code comes from, empty if none.")
+    address: str = Field(
+        description="Lowest instruction address the line's code comes from, empty if none."
+    )
+    addresses: list[str] = Field(
+        default_factory=list,
+        description="Every instruction the line's code comes from, ascending.",
+    )
     text: str = Field(description="The line, with its indentation.")
 
 
@@ -95,27 +101,68 @@ class DeleteFunctionResult(BaseModel):
     status: str
 
 
+def _markup_lines(results) -> list:
+    from ghidra.app.decompiler.component import DecompilerUtils  # noqa: PLC0415
+
+    return list(DecompilerUtils.toLines(results.getCCodeMarkup()))
+
+
 def decompiled_lines(results) -> list[DecompiledLine]:
     """Numbered lines built from the decompiler's own line markup.
 
     Built from the markup rather than by splitting getC(), so a line's number
-    and its address always describe the same tokens.
+    and its addresses always describe the same tokens. A statement often spans
+    several instructions (41-44% of lines with an address in libsqlite3, 12.2),
+    and the first token usually carries the last of them (the store, say), so
+    every instruction start is listed and address is the lowest. A goto's label
+    token carries its target, not this line's code, so labels are skipped unless
+    the line is the label itself ("LAB_00104f53:").
     """
-    from ghidra.app.decompiler.component import DecompilerUtils  # noqa: PLC0415
+    from ghidra.app.decompiler import ClangLabelToken  # noqa: PLC0415
 
+    listing = results.getFunction().getProgram().getListing()
     out = []
-    for number, line in enumerate(DecompilerUtils.toLines(results.getCCodeMarkup()), 1):
+    for number, line in enumerate(_markup_lines(results), 1):
         tokens = list(line.getAllTokens())
         text = " " * int(line.getIndent()) + "".join(str(t) for t in tokens)
-        addr = next((t.getMinAddress() for t in tokens if t.getMinAddress() is not None), None)
+        label_line = all(
+            isinstance(t, ClangLabelToken) or str(t).strip() in ("", ":") for t in tokens
+        )
+        starts = set()
+        for t in tokens:
+            if isinstance(t, ClangLabelToken) and not label_line:
+                continue
+            for addr in (t.getMinAddress(), t.getMaxAddress()):
+                if addr is None:
+                    continue
+                insn = listing.getInstructionContaining(addr)
+                starts.add(int((insn.getAddress() if insn else addr).getOffset()))
+        addresses = [format_address(a) for a in sorted(starts)]
         out.append(
             DecompiledLine(
                 line=number,
-                address=format_address(addr.getOffset()) if addr is not None else "",
+                address=addresses[0] if addresses else "",
+                addresses=addresses,
                 text=text.rstrip(),
             )
         )
     return out
+
+
+def comment_anchors(results) -> list:
+    """Per decompiled line, the address a PRE comment must go on to show above it.
+
+    The decompiler prints a comment before the first statement at or after the
+    first p-code op at its address. Measured on 12.2 (libsqlite3, 150 lines
+    spanning several instructions): at the first token's address the comment
+    showed directly above its line 138 times, at the line's lowest instruction
+    only 113. Lines with no address get None.
+    """
+    anchors = []
+    for line in _markup_lines(results):
+        tokens = line.getAllTokens()
+        anchors.append(next((t.getMinAddress() for t in tokens if t.getMinAddress()), None))
+    return anchors
 
 
 def register(mcp: FastMCP) -> None:
@@ -222,7 +269,7 @@ def register(mcp: FastMCP) -> None:
             bool,
             Field(
                 description=(
-                    "Also return the code as numbered lines with each line's address "
+                    "Also return the code as numbered lines with each line's addresses "
                     "(for set_decompiler_comment, or reading a long function in pages). "
                     "Example: true"
                 )
@@ -247,7 +294,7 @@ def register(mcp: FastMCP) -> None:
         DecompilationFailed when Ghidra's decompiler gives up (raise timeout_s for
         very large functions). Returns function_name, address (entry),
         decompiled_code (the C text) and total_lines; with line_numbers, also lines
-        [{line, address, text}] for the requested page.
+        [{line, address (the lowest), addresses, text}] for the requested page.
         """
 
         func = resolve_function(address)
