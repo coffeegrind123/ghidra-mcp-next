@@ -1,5 +1,6 @@
 {
   "roles": {
+    "link_library": "none",
     "open_database": "none",
     "parse_c_source": "none",
     "search_tools": "search",
