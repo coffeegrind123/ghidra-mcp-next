@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import threading
 
 import pytest
 from re_mcp_ghidra import cancel
@@ -68,3 +69,11 @@ def test_finished_job_is_no_longer_current():
     assert cancel.current() is None
     assert cancel.cancel("a") == {"running_cancelled": False, "queued_dropped": 0}
     cancel.check()  # nothing running: no error
+
+
+def test_dropped_job_leaves_the_queue():
+    job = cancel.Job("a")
+    future = concurrent.futures.Future()
+    cancel.submitted(job, future)
+    assert cancel.cancel("a")["queued_dropped"] == 1
+    assert cancel.main_state(threading.main_thread().ident) == (None, [])

@@ -121,6 +121,9 @@ async def call_ghidra(fn, *args, **kwargs):
     cancel.submitted(job, None)
     future = lane.submit(key, run) if job.lane else executor.submit(run)
     job.future = future
+    # A future cancelled before it ran (a client's cancel, or cancel by database)
+    # never reaches run(), so its job leaves the queue here.
+    future.add_done_callback(lambda f: cancel.discard(job) if f.cancelled() else None)
     try:
         return await asyncio.wrap_future(future)
     except asyncio.CancelledError:

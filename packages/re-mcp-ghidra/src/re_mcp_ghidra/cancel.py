@@ -76,6 +76,17 @@ def started(job: Job) -> None:
         _running[threading.get_ident()] = job
 
 
+def discard(job: Job) -> None:
+    """Forget *job* if it is still queued: its future was cancelled, so it never runs.
+
+    Without this a dropped job stayed queued for good, and routing (lane.choose_lane)
+    kept seeing a write ahead of every read of its database.
+    """
+    with _lock:
+        if job in _pending:
+            _pending.remove(job)
+
+
 def finished(job: Job) -> None:
     with _lock:
         if job in _pending:
@@ -104,6 +115,7 @@ def cancel(database: str | None) -> dict:
     for job in queued:
         job.cancelled = True
         if job.future is not None and job.future.cancel():
+            discard(job)
             dropped += 1
     for job in running:
         job.cancel()

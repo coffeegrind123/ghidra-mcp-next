@@ -123,6 +123,15 @@ async def _started(tools: Tools, name: str) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _clean_jobs():
+    cancel._running.clear()
+    cancel._pending.clear()
+    yield
+    cancel._running.clear()
+    cancel._pending.clear()
+
+
+@pytest.fixture(autouse=True)
 def call(monkeypatch):
     """Give each Job the tool's name, so a test can wait for a given one to start."""
     current_tool: contextvars.ContextVar[str] = contextvars.ContextVar("tool", default="")
@@ -240,6 +249,45 @@ class TestRouting:
         _run(scenario)
         assert tools.entry("pinned")[1] == "MainThread"
         assert tools.entry("pinned")[2] >= tools.entry("long")[3]
+
+
+class TestDroppedJobs:
+    """A queued job that never runs must not stay queued: routing reads the queue."""
+
+    def test_client_cancel_of_a_queued_job_leaves_no_trace(self, call):
+        tools = Tools()
+        long = _named(tools.make("long", 0.3, read_only=False), "long")
+        queued = _named(tools.make("queued", 0.01, read_only=False), "queued")
+
+        async def scenario():
+            first = asyncio.create_task(call("a", long))
+            await _started(tools, "long")
+            second = asyncio.create_task(call("a", queued))
+            await asyncio.sleep(0.02)
+            second.cancel()
+            await asyncio.gather(second, return_exceptions=True)
+            await first
+
+        _run(scenario)
+        assert "queued" not in [e[0] for e in tools.log]
+        assert cancel._pending == []
+
+    def test_cancel_by_database_drops_the_queued_job_from_the_queue(self, call):
+        tools = Tools()
+        long = _named(tools.make("long", 0.3, read_only=False), "long")
+        queued = _named(tools.make("queued", 0.01, read_only=False), "queued")
+
+        async def scenario():
+            first = asyncio.create_task(call("b", long))
+            await _started(tools, "long")
+            second = asyncio.create_task(call("a", queued))
+            await asyncio.sleep(0.02)
+            assert cancel.cancel("a")["queued_dropped"] == 1
+            await asyncio.gather(second, return_exceptions=True)
+            await first
+
+        _run(scenario)
+        assert cancel._pending == []
 
 
 class TestCancel:
