@@ -4,11 +4,12 @@
 
 """Cancelling the jobs of one database in a worker.
 
-Every tool call is a job on the worker's main thread (helpers.call_ghidra),
-tagged with its database id. A cancel for a database:
+Every tool call is a job on the worker's main thread (helpers.call_ghidra), or
+a read on the read lane's thread (re_mcp_ghidra.lane), tagged with its database
+id. A cancel for a database:
 
 - drops its queued jobs (their futures are cancelled before they start);
-- cancels every TaskMonitor its running job registered (``job_monitor()``,
+- cancels every TaskMonitor its running jobs registered (``job_monitor()``,
   ``register()``): Ghidra work that checks its monitor stops with
   CancelledException;
 - sets the job's flag, which Python code polls at safe points (``check()``,
@@ -35,10 +36,12 @@ log = logging.getLogger(__name__)
 
 
 class Job:
-    """One tool call's work on the main thread."""
+    """One tool call's work on the main thread or the read lane."""
 
-    def __init__(self, database: str) -> None:
+    def __init__(self, database: str, read_only: bool = False) -> None:
         self.database = database
+        self.read_only = read_only
+        self.lane = False
         self.cancelled = False
         self.monitors: list = []
         self.future: concurrent.futures.Future | None = None
@@ -55,58 +58,68 @@ class Job:
 
 
 _lock = threading.Lock()
-_running: list[Job | None] = [None]
-_pending: set[Job] = set()
+# thread ident -> the job running on that thread (the main thread, the read lane)
+_running: dict[int, Job] = {}
+_pending: list[Job] = []
 
 
-def submitted(job: Job, future: concurrent.futures.Future) -> None:
+def submitted(job: Job, future: concurrent.futures.Future | None) -> None:
     with _lock:
         job.future = future
-        _pending.add(job)
+        _pending.append(job)
 
 
 def started(job: Job) -> None:
     with _lock:
-        _pending.discard(job)
-        _running[0] = job
+        if job in _pending:
+            _pending.remove(job)
+        _running[threading.get_ident()] = job
 
 
 def finished(job: Job) -> None:
     with _lock:
-        _pending.discard(job)
-        if _running[0] is job:
-            _running[0] = None
+        if job in _pending:
+            _pending.remove(job)
+        if _running.get(threading.get_ident()) is job:
+            del _running[threading.get_ident()]
 
 
 def current() -> Job | None:
-    return _running[0]
+    """The job running on this thread."""
+    return _running.get(threading.get_ident())
+
+
+def main_state(main_ident: int) -> tuple[Job | None, list[Job]]:
+    """The job running on the main thread and the main jobs queued, in order."""
+    with _lock:
+        return _running.get(main_ident), [j for j in _pending if not j.lane]
 
 
 def cancel(database: str | None) -> dict:
-    """Cancel *database*'s jobs (None: the running job, whoever's it is)."""
+    """Cancel *database*'s jobs (None: every running job, whoever's it is)."""
     with _lock:
-        running = _running[0]
+        running = [j for j in _running.values() if database is None or j.database == database]
         queued = [j for j in _pending if database is None or j.database == database]
     dropped = 0
     for job in queued:
         job.cancelled = True
         if job.future is not None and job.future.cancel():
             dropped += 1
-    hit = running is not None and (database is None or running.database == database)
-    if hit:
-        running.cancel()
+    for job in running:
+        job.cancel()
+    hit = bool(running)
     if hit or dropped:
         log.info(
-            "Cancel for %s: running job %s, %d queued dropped",
+            "Cancel for %s: %d running job(s) cancelled, %d queued dropped",
             database or "(signal)",
-            "cancelled" if hit else "not this database's",
+            len(running),
             dropped,
         )
     return {"running_cancelled": hit, "queued_dropped": dropped}
 
 
 def cancelled() -> bool:
-    job = _running[0]
+    job = current()
     return job is not None and job.cancelled
 
 
@@ -120,8 +133,8 @@ def check() -> None:
 
 
 def register(monitor):
-    """Cancel *monitor* with the running job; returns it."""
-    job = _running[0]
+    """Cancel *monitor* with this thread's running job; returns it."""
+    job = current()
     if job is None:
         return monitor
     with _lock:
@@ -169,7 +182,7 @@ def install_signal_handler() -> None:
             if not data:
                 return
             if signal.SIGUSR1 in data:
-                log.info("SIGUSR1: cancelling the running job (pid %d)", os.getpid())
+                log.info("SIGUSR1: cancelling the running jobs (pid %d)", os.getpid())
                 cancel(None)
 
     threading.Thread(target=watch, daemon=True, name="sigusr1-cancel").start()

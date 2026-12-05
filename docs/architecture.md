@@ -86,6 +86,10 @@ The backend is thread-affine: all engine API calls must happen on the main OS th
 
 The backend's `Server` subclass (`GhidraServer`) wraps every sync tool and resource function registered via `@mcp.tool()` or `@mcp.resource()` into an `async def` that dispatches the call to the main thread via `call_ghidra` (an alias for `dispatch_to_main`, backed by `MainThreadExecutor`). FastMCP sees an async function and skips its own threadpool, so all engine API calls land on the main thread while the MCP server remains responsive. Async tool functions run on the event-loop thread and must use the dispatch function for individual engine API calls.
 
+### Read lane
+
+One exception: while the main thread is busy, a read-only tool call can run on a second thread, the read lane (`re_mcp_ghidra.lane`). `call_ghidra` sends it there only when the job running on the main thread and every job queued ahead of it are reads, or belong to another database; a write waits on the main thread until the lane has finished the reads of its database that were sent before it. So reads never overtake or overlap a write to their program. Session scope (`session.scope`) and cancel bookkeeping (`re_mcp_ghidra.cancel`) are per thread, and the lane has its own decompiler per session. Read-only tools that keep unlocked per-program state (`Session.scratch`) or open a transaction are listed in `lane.MAIN_ONLY`; `tests/test_lane_pure.py` finds such tools in the source and fails when one is missing from the list. Measured on libsqlite3 (12.2): a `get_function` sent 1 s into a 24-28 s `decompile_functions` used to wait 23 s and now answers at once.
+
 ### Engine bootstrap
 
 Each backend provides a `bootstrap()` function (in `<backend>.__init__`) that initializes the analysis engine before any engine-specific imports. Only worker processes call `bootstrap()` — the supervisor never does.

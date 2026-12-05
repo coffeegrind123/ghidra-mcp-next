@@ -75,25 +75,36 @@ async def call_ghidra(fn, *args, **kwargs):
     The job runs in that database's session (session.scope) and can be cancelled
     by database (re_mcp_ghidra.cancel): a queued job is dropped, a running one
     has its monitors cancelled. If the awaiting request is itself cancelled, its
-    job is cancelled too.
+    job is cancelled too. A read the lane may take runs on the read lane's
+    thread instead while the main thread is busy (re_mcp_ghidra.lane).
     """
     import asyncio  # noqa: PLC0415
 
     from re_mcp.helpers import main_executor, request_database  # noqa: PLC0415
 
     from re_mcp_ghidra import cancel  # noqa: PLC0415
+    from re_mcp_ghidra.lane import (  # noqa: PLC0415
+        LANE_ATTR,
+        READ_ONLY_ATTR,
+        choose_lane,
+        is_lane_thread,
+        lane,
+    )
     from re_mcp_ghidra.session import scope  # noqa: PLC0415
 
-    if threading.current_thread() is threading.main_thread():
-        # Already inside a job (batch, execute): keep its session.
+    if threading.current_thread() is threading.main_thread() or is_lane_thread():
+        # Already inside a job (batch, execute, a tool calling another): keep its session.
         return fn(*args, **kwargs)
     key = request_database()
-    job = cancel.Job(key)
+    job = cancel.Job(key, read_only=bool(getattr(fn, READ_ONLY_ATTR, False)))
 
     def run():
         cancel.started(job)
         try:
             cancel.check()
+            if not job.read_only and not job.lane:
+                # Reads of this database the lane took before this write finish first.
+                lane.wait_idle(key)
             with scope(key):
                 return fn(*args, **kwargs)
         finally:
@@ -102,8 +113,14 @@ async def call_ghidra(fn, *args, **kwargs):
     executor = main_executor()
     if executor is None:
         return await dispatch_to_main(run)
-    future = executor.submit(run)
-    cancel.submitted(job, future)
+    if getattr(fn, LANE_ATTR, False):
+        running, queued = cancel.main_state(threading.main_thread().ident)
+        job.lane = choose_lane(key, running, queued)
+    # Registered before it is queued, so a job that starts at once is never left
+    # pending (routing reads the pending list).
+    cancel.submitted(job, None)
+    future = lane.submit(key, run) if job.lane else executor.submit(run)
+    job.future = future
     try:
         return await asyncio.wrap_future(future)
     except asyncio.CancelledError:

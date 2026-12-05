@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import signal
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -206,6 +207,8 @@ class Session:
         self._program = None
         self._program_path = ""
         self._decompiler = None
+        # The read lane's own DecompInterface: one is not safe across threads.
+        self._lane_decompiler = None
         self._consumer = None
         self._project = None
         self._project_location = None
@@ -449,10 +452,19 @@ class Session:
         per call made each decompile ~14x slower, and without the program's
         options some functions decompiled differently from Ghidra itself.
         Completed decompiles are cached for the current program revision (see
-        _SharedDecompiler), so they stay correct after edits and undo. Tools run on the main thread one at a time, so a
-        single instance needs no pool. Callers' dispose()/openProgram() are
-        no-ops; it is disposed when the program closes or is re-opened.
+        _SharedDecompiler), so they stay correct after edits and undo. Tools run
+        on the main thread one at a time, so it needs no pool; the read lane's
+        thread gets a second one (lane.py). Callers' dispose()/openProgram() are
+        no-ops; both are disposed when the program closes or is re-opened.
         """
+        from re_mcp_ghidra.lane import is_lane_thread  # noqa: PLC0415
+
+        if is_lane_thread():
+            if self._lane_decompiler is None:
+                self._lane_decompiler = _SharedDecompiler(
+                    self.new_decompiler(), self._decompile_options
+                )
+            return self._lane_decompiler
         if self._decompiler is None:
             self._decompiler = _SharedDecompiler(self.new_decompiler(), self._decompile_options)
         return self._decompiler
@@ -487,6 +499,9 @@ class Session:
         if self._decompiler is not None:
             self._decompiler.close()
             self._decompiler = None
+        if self._lane_decompiler is not None:
+            self._lane_decompiler.close()
+            self._lane_decompiler = None
 
     @property
     def domain_file(self):
@@ -679,28 +694,37 @@ class Session:
 # runs inside scope(key), so the module-level ``session`` resolves to the
 # request's Session. "" is the session of a request without a key.
 _sessions: dict[str, Session] = {"": Session()}
-_current: list[str] = [""]
+# The current key is per thread: the main thread and the read lane (lane.py) each
+# run a job of their own database. A thread that never entered a scope gets "".
+_current = threading.local()
+_sessions_lock = threading.Lock()
+
+
+def _current_key() -> str:
+    return getattr(_current, "key", "")
 
 
 def current() -> Session:
-    key = _current[0]
-    found = _sessions.get(key)
-    if found is None:
-        found = _sessions[key] = Session()
+    key = _current_key()
+    with _sessions_lock:
+        found = _sessions.get(key)
+        if found is None:
+            found = _sessions[key] = Session()
     return found
 
 
 @contextlib.contextmanager
 def scope(key: str):
-    """Make the session for *key* the current one while the block runs."""
-    previous = _current[0]
-    _current[0] = key or ""
+    """Make the session for *key* this thread's current one while the block runs."""
+    previous = _current_key()
+    _current.key = key or ""
     try:
         yield current()
     finally:
-        if key and key in _sessions and not _sessions[key].is_open():
-            del _sessions[key]
-        _current[0] = previous
+        with _sessions_lock:
+            if key and key in _sessions and not _sessions[key].is_open():
+                del _sessions[key]
+        _current.key = previous
 
 
 def open_sessions() -> list[Session]:

@@ -436,6 +436,31 @@ line of a wrapped condition, which no comment can sit above.
 aborted nested transaction keeps its edits: the comments piled up until the probe
 removed each one explicitly.
 
+## Read lane
+
+A short read used to queue behind any long call on its worker: `get_function` sent
+1 s into a 24.2 s `decompile_functions` (libsqlite3, 12.2) waited 23.2 s. Measured
+before building (`probe_readpar.py`, `probe_lane.py`, repo-survey.md "Read lane"): a
+pool of Python reader threads is slower than one (GIL handoff on JPype calls: 0.08x
+at 8 threads, on 12.0.3 too), but one reader beside a long call answers in
+milliseconds and, at a client's pace, does not slow the long call (0.81-1.02x).
+
+`lane.py` adds that one thread. Routing (`choose_lane`, in `call_ghidra`): a tool
+marked lane-eligible at registration (read-only and not in `MAIN_ONLY`) goes to the
+lane only while the main thread is busy and the running main job and every queued
+main job are reads or another database's. Ordering: a main-thread write first waits
+(`ReadLane.wait_idle`) for the lane's unfinished jobs of its database, which were all
+sent before it. Jobs are registered as pending before they are queued: routing reads
+the pending list, and a job that started before it was registered would have stayed
+there. Per thread: `session.scope` (a thread-local key), `cancel` (running jobs by
+thread ident; a cancel reaches both), the decompiler (a second `_SharedDecompiler` for
+the lane). `parallel_decompile`'s pool callbacks bind the caller's session first: they
+run on Java threads that have no scope. Not routed: `execute` and `batch` (writes,
+even read_only execute, which opens a transaction), and `MAIN_ONLY`.
+
+With the lane, the same `get_function` answered at once beside a 27.8 s
+`decompile_functions` (`probe_wait.py`, 12.2).
+
 ## Language upgrade on open
 
 `consume_program` upgrades a program saved by an older Ghidra in memory: x86 is

@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -247,6 +248,7 @@ async def _scenario(binary: Path) -> dict[str, Any]:
             rec, db, exclude={first["start"], second["start"], out["callproto"]["pick"]["caller"]}
         )
         out["line_addrs"] = await _line_address_cases(rec, db)
+        out["lane"] = await _read_lane_case(rec, out["line_addrs"]["pick"]["function"])
 
         out["save"] = await rec("save_database", database=db, comment="live test")
         await rec("close_database", database=db)
@@ -1181,6 +1183,24 @@ async def _line_address_cases(rec: Recorder, db: str) -> dict[str, Any]:
         )
         out["after"] = await rec.tool("decompile_function", address=pick["function"])
     return out
+
+
+async def _timed(call) -> dict[str, Any]:
+    start = time.monotonic()
+    result = await call
+    return {"start": start, "end": time.monotonic(), "result": result}
+
+
+async def _read_lane_case(rec: Recorder, function: str) -> dict[str, Any]:
+    """A get_function sent while decompile_functions runs on the same database.
+
+    Without the read lane it waited for the whole long call (23 s of 24 s on
+    libsqlite3); decompiling all of /bin/true takes about 1.3 s here.
+    """
+    long = asyncio.create_task(_timed(rec.tool("decompile_functions", limit=1000)))
+    await asyncio.sleep(0.1)
+    read = await _timed(rec.tool("get_function", address=function))
+    return {"long": await long, "read": read}
 
 
 # x86 spellings Ghidra's assembler refuses as given (measured on 12.2); the call
@@ -2366,3 +2386,14 @@ def test_comment_by_line_goes_on_the_first_token(run):
     line = x["target"]["line"]
     assert int(comment["address"], 16) == x["pick"]["first"][line - 1], (comment, x["target"])
     assert "/* line anchor */" in x["after"]["decompiled_code"]
+
+
+def test_short_read_does_not_wait_for_a_long_read(run):
+    lane = run["lane"]
+    long, read = lane["long"], lane["read"]
+    assert long["result"]["is_error"] is False, long["result"]
+    assert read["result"]["is_error"] is False, read["result"]
+    function = run["line_addrs"]["pick"]["function"]
+    assert int(read["result"]["start"], 16) == int(function, 16), read["result"]
+    # The read went to the read lane: it was answered while the long call still ran.
+    assert read["end"] < long["end"], (read["end"] - long["start"], long["end"] - long["start"])

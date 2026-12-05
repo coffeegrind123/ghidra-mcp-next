@@ -80,6 +80,7 @@ class GhidraServer(BackendServer):
         :func:`re_mcp_ghidra.programmable.atomic` so it gets its own transaction
         and undo step instead of failing with "Transaction has not been started".
         """
+        from re_mcp_ghidra.lane import LANE_ATTR, MAIN_ONLY, READ_ONLY_ATTR  # noqa: PLC0415
         from re_mcp_ghidra.programmable import atomic, registry  # noqa: PLC0415
 
         annotations = kwargs.get("annotations") or {}
@@ -92,6 +93,9 @@ class GhidraServer(BackendServer):
         def prepare(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
             wrapped = fn if read_only else atomic(name, fn)
             registry.add(name, wrapped)
+            # call_ghidra reads these to route a read to the read lane (lane.py).
+            setattr(wrapped, READ_ONLY_ATTR, read_only)
+            setattr(wrapped, LANE_ATTR, read_only and name not in MAIN_ONLY)
             return wrapped
 
         if callable(name_or_fn):

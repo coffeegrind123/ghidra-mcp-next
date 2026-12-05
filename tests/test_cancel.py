@@ -23,10 +23,10 @@ class _Monitor:
 
 @pytest.fixture(autouse=True)
 def _clean():
-    cancel._running[0] = None
+    cancel._running.clear()
     cancel._pending.clear()
     yield
-    cancel._running[0] = None
+    cancel._running.clear()
     cancel._pending.clear()
 
 

@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from re_mcp_ghidra.cancel import job_monitor
-from re_mcp_ghidra.session import session
+from re_mcp_ghidra.session import current, session
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +112,8 @@ def decompile_many(
     if threads is not None:
         GThreadPool.getSharedThreadPool(POOL_NAME).setMaxThreadCount(threads)
 
+    # The session scope is per thread, and the callbacks run on Java pool threads.
+    owner = current()
     lock = threading.Lock()
     ifaces: dict[int, object] = {}
     out: dict[int, Decompiled] = {}
@@ -121,7 +123,7 @@ def decompile_many(
         with lock:
             iface = ifaces.get(tid)
         if iface is None:
-            iface = session.new_decompiler()
+            iface = owner.new_decompiler()
             with lock:
                 ifaces[tid] = iface
         return iface

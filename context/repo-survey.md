@@ -385,7 +385,7 @@ MAYBE, measurement named:
   the program lock across its whole run. Reader with no pause (worst case, 12.2):
   short reads still median 0.1-6 ms, max 84 ms; the long call slows 1.23-1.35x
   (Java-bound) and 2.3-2.5x (Python-bound). Verdict: PORT one reader thread for
-  latency, not a pool. Reads queued behind a long call drop from its full length
+  latency, not a pool. Done: design.md "Read lane". Reads queued behind a long call drop from its full length
   (23 s measured above) to milliseconds; a client reading at a normal pace costs the
   long call nothing. Cost is the list above (per-thread session and job state, a
   decompiler per reader, locked scratch caches); reads only, writes stay serial.
