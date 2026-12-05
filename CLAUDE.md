@@ -10,6 +10,7 @@ Design: `context/design.md` (transactions, batch, execute, measured Ghidra behav
 
 - Never open programs through `GhidraProject`: it holds a transaction open (deferred aborts, no undo, save fails). Use `session.open` / pyghidra's project API, and `session.analyze` for auto-analysis.
 - `batch` / `execute` run in the worker (`re_mcp_ghidra.programmable`) as one main-thread job in one transaction. A tool that manages its own transaction or the worker goes in `NOT_IN_TRANSACTION`.
+- Read-only tools may run on the read lane's thread beside a main-thread job (`re_mcp_ghidra.lane`, docs/architecture.md "Read lane"). A read-only tool that keeps per-program state in `Session.scratch` or opens a transaction goes in `lane.MAIN_ONLY`; `tests/test_lane_pure.py` checks it.
 - Tools whose name starts with `_` are internal: never listed, searched or callable through `call`.
 - Every tool and parameter needs a description (`Annotated[..., Field(description="... Example: ...")]`) that says when to use it and what it returns. Check with `/mcp-audit`; `.mcpgraderc.json` holds the accepted exceptions. Regenerate `docs/tools.md` with `scripts/gen_tools_doc.py`.
 - Live tests (`tests/live`, real Ghidra and a throwaway Ghidra Server) run in CI on Ghidra 12.0.3, 12.1.4 and 12.2.
