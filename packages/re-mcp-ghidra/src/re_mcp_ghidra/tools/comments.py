@@ -60,7 +60,7 @@ def _address_for_line(function: str, line: int):
     """(address, line used) for a decompiled line, or the nearest line with an address."""
 
     from re_mcp_ghidra.helpers import resolve_function  # noqa: PLC0415
-    from re_mcp_ghidra.tools.functions import decompiled_lines  # noqa: PLC0415
+    from re_mcp_ghidra.tools.functions import comment_anchors  # noqa: PLC0415
 
     func = resolve_function(function)
     results = session.decompiler().decompileFunction(func, 60, job_monitor())
@@ -68,13 +68,15 @@ def _address_for_line(function: str, line: int):
         raise GhidraError(
             f"Decompilation failed: {results.getErrorMessage()}", error_type="DecompilationFailed"
         )
-    lines = decompiled_lines(results)
-    if not 1 <= line <= len(lines):
-        raise GhidraError(f"Line {line} is outside 1..{len(lines)}.", error_type="InvalidArgument")
-    for distance in range(len(lines)):
+    anchors = comment_anchors(results)
+    if not 1 <= line <= len(anchors):
+        raise GhidraError(
+            f"Line {line} is outside 1..{len(anchors)}.", error_type="InvalidArgument"
+        )
+    for distance in range(len(anchors)):
         for candidate in (line - distance, line + distance):
-            if 1 <= candidate <= len(lines) and lines[candidate - 1].address:
-                return resolve_address(lines[candidate - 1].address), candidate
+            if 1 <= candidate <= len(anchors) and anchors[candidate - 1] is not None:
+                return anchors[candidate - 1], candidate
     raise GhidraError(f"No line of {func.getName()} has an address.", error_type="NotFound")
 
 

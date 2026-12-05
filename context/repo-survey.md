@@ -417,7 +417,7 @@ MAYBE, measurement named:
   `*(int *)(param_1 + 6) = (... >> 3) * -0x55555555;` we give 0x20d819, the store,
   while the statement starts at 0x20d808. It is always an instruction start, so not
   wrong, but a "where does this line begin" lookup lands at its end. Same counts on
-  both versions. Verdict: PORT. Add `addresses` (sorted instruction starts the line's
-  tokens cover, labels excluded) to each line; whether `address` becomes the lowest
-  is a behaviour change to decide with it. functions.py has batch hunks, so this is
-  its own commit after the batch.
+  both versions. PORT done: each line has `addresses` and `address` is the lowest;
+  set_decompiler_comment(line=) stays on the first token's address, which the
+  decompiler places above the line more often (design.md "Decompiled line
+  addresses").
