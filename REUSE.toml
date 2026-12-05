@@ -26,6 +26,16 @@ SPDX-License-Identifier = "MIT OR Apache-2.0"
 
 # Test binaries and their sources from cyberkaida/reverse-engineering-assistant
 # (ReVa) at 4bfae31a758639cab4d80704bc8884b508beacac, tests/fixtures/.
+# A Ghidra 12.0.3 project of ReVa's test_dataflow_x86_64 (x86 language 4.6), for
+# the language upgrade on open.
+[[annotations]]
+path = ["tests/live/fixtures/upgrade/**"]
+SPDX-FileCopyrightText = [
+    "© cyberkaida and reverse-engineering-assistant contributors",
+    "© 2026 ghidra-mcp-next contributors",
+]
+SPDX-License-Identifier = "Apache-2.0"
+
 [[annotations]]
 path = ["tests/live/fixtures/reva/**"]
 SPDX-FileCopyrightText = "© cyberkaida and reverse-engineering-assistant contributors"

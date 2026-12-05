@@ -436,6 +436,20 @@ line of a wrapped condition, which no comment can sit above.
 aborted nested transaction keeps its edits: the comments piled up until the probe
 removed each one explicitly.
 
+## Language upgrade on open
+
+`consume_program` upgrades a program saved by an older Ghidra in memory: x86 is
+language 4.6 in 12.0.3 and 4.9 in 12.1.4 and 12.2. Measured on 12.2 with stripped
+libsqlite3 (4,279 functions, `probe_upgrade.py`): 8.2 s, `isChanged()` right after
+the open; a killed open repeats it (9.7 s); after one save a reopen takes 2.0 s and
+is unchanged. Before the save, `DomainFile.getMetadata()` still says
+"Language ID: x86:LE:64:default (4.6)" and "Created With Ghidra Version: 12.0.3".
+`Session.open` adds a warning when the program is changed right after the open,
+naming both language versions; a fresh import is saved before it is opened, so it
+never warns. The live test opens a 12.0.3 project of ReVa's test_dataflow_x86_64
+(`tests/live/fixtures/upgrade`, path fields set to /fixture/...); the 12.0.3 job is
+the control.
+
 ## Peripheral memory blocks
 
 Measured on 12.2 (`context/measure/probes/probe_memblk.py`, x86-64, a function adding
