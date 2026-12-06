@@ -262,6 +262,7 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["switch"] = await _switch_override_cases(rec)
         out["bits"] = await _bitfield_cases(rec)
         out["dv"] = await _data_value_cases(rec)
+        out["gdt"] = await _type_archive_cases(rec, binary.parent)
         out["padding"] = await _patch_padding_cases(
             rec, db, exclude={first["start"], second["start"], out["callproto"]["pick"]["caller"]}
         )
@@ -1072,6 +1073,36 @@ async def _call_prototype_cases(rec: Recorder, db: str) -> dict[str, Any]:
     out["cleared"] = await rec.tool("set_call_prototype", address=pick["call"], prototype="")
     out["listed_after"] = await rec.tool("list_call_prototypes", address=pick["caller"])
     out["not_call"] = await rec.tool("set_call_prototype", address=pick["caller"], prototype=five)
+    return out
+
+
+async def _type_archive_cases(rec: Recorder, work: Path) -> dict[str, Any]:
+    """Export /xfer types to .gdt, make the program's differ, import under each mode."""
+    out: dict[str, Any] = {}
+    for decl in (
+        "enum mode_e { M_A = 1, M_B = 2 };",
+        "struct xfer_t { int x; enum mode_e m; };",
+        "struct outer_t { struct xfer_t inner; int y; };",
+    ):
+        await rec.tool("parse_type_declaration", declaration=decl, category="/xfer")
+    one, cat = str(work / "outer.gdt"), str(work / "xfer.gdt")
+    out["export"] = await rec.tool("export_data_types", archive=one, types=["outer_t"])
+    out["exists"] = await rec.tool("export_data_types", archive=one, types=["outer_t"])
+    out["suffix"] = await rec.tool("export_data_types", archive=str(work / "t.txt"))
+    out["export_cat"] = await rec.tool("export_data_types", archive=cat, category="/xfer")
+    await rec.tool("delete_data_type", name="outer_t", force=True)
+    await rec.tool(
+        "add_struct_member", struct_name="xfer_t", member_name="extra", member_type="int"
+    )
+    # outer_t is new but uses xfer_t, which now differs: the local one must stay.
+    out["keep_dep"] = await rec.tool("import_data_types", archive=one, types=["outer_t"])
+    out["after_keep_dep"] = await rec.tool("get_structure", name="xfer_t")
+    out["keep"] = await rec.tool("import_data_types", archive=cat, types=["xfer_t"])
+    out["replace"] = await rec.tool(
+        "import_data_types", archive=cat, types=["xfer_t"], conflict="replace"
+    )
+    out["after_replace"] = await rec.tool("get_structure", name="xfer_t")
+    out["again"] = await rec.tool("import_data_types", archive=cat, types=["/xfer/xfer_t"])
     return out
 
 
@@ -2567,3 +2598,31 @@ def test_read_data_value_members_and_cuts(run):
     assert dv["ehdr_cut"]["type"] == "Elf64_Ehdr" and "depth 0" in dv["ehdr_cut"]["value"]["cut"]
     assert dv["member"]["type"] == "word" and dv["member"]["value"]["value"] == 3  # ET_DYN
     assert dv["between"]["is_error"] and "Elf64_Ehdr" in dv["between"]["error"], dv["between"]
+
+
+def test_export_data_types_brings_what_they_use(run):
+    gdt = run["gdt"]
+    assert gdt["export"]["exported"] == ["/xfer/outer_t"], gdt["export"]
+    assert gdt["export"]["archive_types"] >= 3, gdt["export"]  # outer_t, xfer_t, mode_e
+    assert gdt["exists"]["is_error"] and "overwrite" in gdt["exists"]["error"]
+    assert gdt["suffix"]["is_error"] and ".gdt" in gdt["suffix"]["error"]
+    assert gdt["export_cat"]["exported_count"] == 3, gdt["export_cat"]
+
+
+def test_import_keep_never_overwrites_a_local_type(run):
+    gdt = run["gdt"]
+    dep = gdt["keep_dep"]
+    assert dep["added"] == ["/xfer/outer_t"] and dep["renamed"] == ["/xfer/xfer_t.conflict"], dep
+    assert dep["same"] >= 1 and dep["kept"] == [] and dep["replaced"] == [], dep
+    names = [m["name"] for m in gdt["after_keep_dep"]["members"]]
+    assert "extra" in names, names  # Ghidra's KEEP_HANDLER would have replaced it
+    assert gdt["keep"]["kept"] == ["/xfer/xfer_t"] and gdt["keep"]["added_count"] == 0
+
+
+def test_import_replace_and_identical(run):
+    gdt = run["gdt"]
+    assert gdt["replace"]["replaced"] == ["/xfer/xfer_t"], gdt["replace"]
+    names = [m["name"] for m in gdt["after_replace"]["members"]]
+    assert "extra" not in names, names
+    again = gdt["again"]
+    assert again["added_count"] == 0 and again["kept"] == [] and again["same"] >= 2, again

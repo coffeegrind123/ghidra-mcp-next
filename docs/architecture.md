@@ -320,7 +320,7 @@ with its description.
 
 - **Program and lifecycle:** `database.py`, `analysis.py`, `documentation.py`, `undo.py`, `program_ops.py` (internal `_batch` / `_execute`)
 - **Functions:** `functions.py`, `function_type.py`, `function_flags.py`, `function_ranges.py`, `frames.py`, `decompiler.py`, `decompiler_tokens.py`, `export.py`
-- **Code and data:** `patching.py`, `assemble.py`, `data.py`, `data_definitions.py`, `memory_blocks.py`, `image_base.py`, `operands.py`, `operand_format.py`, `processor.py`, `register_values.py`, `cfg.py`, `switches.py`, `data_values.py`, `address_info.py`
+- **Code and data:** `patching.py`, `assemble.py`, `data.py`, `data_definitions.py`, `memory_blocks.py`, `image_base.py`, `operands.py`, `operand_format.py`, `processor.py`, `register_values.py`, `cfg.py`, `switches.py`, `data_values.py`, `type_archives.py`, `address_info.py`
 - **Symbols and references:** `names.py`, `xrefs.py`, `xref_edits.py`, `imports_exports.py`, `call_arguments.py`, `entry_points.py`, `demangle.py`, `search.py`, `comments.py`, `bookmarks.py`, `colors.py`, `program_tree.py`
 - **Types:** `types.py`, `data_type_lookup.py`, `structs.py`, `enums.py`, `c_source.py`, `function_id.py`
 - **Scripts and servers:** `scripts.py`, `versioning.py`

@@ -345,9 +345,11 @@ signature and documentation.
 | `consolidate_data_types` |  | Merge duplicate data types into one: every use moves to keep, duplicates go. |
 | `create_data_type_category` |  | Create a data type category, with any missing parents. |
 | `delete_data_type` |  | Delete any data type by exact name from the program's data type manager. |
+| `export_data_types` |  | Save data types to a .gdt archive, with every type they use. |
 | `find_data_type_uses` |  | Find where a data type (or one of its fields) is used in decompiled code. |
 | `get_data_type` |  | Get detailed type information including members by name. |
 | `get_type_info` |  | Report what type is applied at an address: a function's prototype or a data item's type. |
+| `import_data_types` |  | Add data types from a .gdt archive to the program, with every type they use. |
 | `list_data_type_categories` |  | List the program's data type categories (folders of types). |
 | `list_data_types` |  | List locally defined data types. |
 | `move_data_type` |  | Move a data type into a category (created if missing). |
