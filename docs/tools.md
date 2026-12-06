@@ -92,6 +92,7 @@ signature and documentation.
 | `decompile_functions` |  | Decompile MANY functions in one call, in parallel. |
 | `edit_decompiler_variables` |  | Rename and retype several decompiler variables of one function at once. |
 | `find_variable_accesses` |  | List every place a function reads or writes one decompiler variable. |
+| `get_call_arguments` |  | List the argument values at every call of a function. |
 | `get_decompiler_tokens` |  | Return the decompiler token tree for a function as a structured dict. |
 | `get_function_pcode` |  | Get a function's P-code, Ghidra's intermediate representation. |
 | `get_function_vars` |  | Decompile the function containing an address and list its typed locals and params. |

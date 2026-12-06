@@ -87,6 +87,48 @@ def _calls_through(insn) -> bool:
     return insn is not None and bool(insn.getFlowType().isCall())
 
 
+def use_sites(program, targets, stub_keys: set[str]) -> tuple[list, set[str]]:
+    """Code references that reach a function: ([(Reference, via)], slot addresses).
+
+    One reference per address. targets is [(entry Address, via)] for the
+    function and its stubs. A code reference to a target is a use; a reference
+    from a non-executable data item (an IAT/GOT slot holding the address) makes
+    every code reader of that slot a use, via "pointer"; the slots' addresses
+    (strings) come back too.
+    References from inside a stub (stub_keys, entry strings) are the stub's own
+    jump and are skipped.
+    """
+    fm = program.getFunctionManager()
+    refs = program.getReferenceManager()
+    listing = program.getListing()
+    mem = program.getMemory()
+    found: dict[str, tuple] = {}
+    slots: set[str] = set()
+
+    def record(ref, via: str) -> None:
+        src = ref.getFromAddress()
+        caller = fm.getFunctionContaining(src)
+        if caller is not None and str(caller.getEntryPoint()) in stub_keys:
+            return
+        found.setdefault(str(src), (ref, via))
+
+    for target, via in targets:
+        for ref in refs.getReferencesTo(target):
+            src = ref.getFromAddress()
+            if listing.getInstructionContaining(src) is not None:
+                record(ref, via)
+                continue
+            block = mem.getBlock(src)
+            data = listing.getDataContaining(src)
+            if data is None or block is None or block.isExecute():
+                continue
+            slots.add(str(data.getAddress()))
+            for slot_ref in refs.getReferencesTo(data.getAddress()):
+                if listing.getInstructionContaining(slot_ref.getFromAddress()) is not None:
+                    record(slot_ref, "pointer")
+    return list(found.values()), slots
+
+
 def register(mcp: FastMCP) -> None:
     @mcp.tool(annotations=ANNO_READ_ONLY, tags={"metadata"})
     @session.require_open
@@ -166,9 +208,7 @@ def register(mcp: FastMCP) -> None:
         """
         program = session.program
         fm = program.getFunctionManager()
-        refs = program.getReferenceManager()
         listing = program.getListing()
-        mem = program.getMemory()
         wanted = name.lower()
 
         externals = []
@@ -204,16 +244,12 @@ def register(mcp: FastMCP) -> None:
         stub_keys = {str(t.getEntryPoint()) for t in thunks}
 
         found: dict[str, ImportReference] = {}
-
-        def record(ref, via: str) -> None:
+        targets = [(f.getEntryPoint(), "direct") for f in externals]
+        targets += [(t.getEntryPoint(), "thunk") for t in thunks]
+        for ref, via in use_sites(program, targets, stub_keys)[0]:
             src = ref.getFromAddress()
             caller = fm.getFunctionContaining(src)
-            if caller is not None and str(caller.getEntryPoint()) in stub_keys:
-                return  # the stub's own jump, not a use
-            key = str(src)
-            if key in found:
-                return
-            found[key] = ImportReference(
+            found[str(src)] = ImportReference(
                 from_address=format_location(src),
                 function=str(caller.getName()) if caller is not None else None,
                 ref_type=str(ref.getReferenceType()),
@@ -221,23 +257,6 @@ def register(mcp: FastMCP) -> None:
                 or _calls_through(listing.getInstructionAt(src)),
                 via=via,
             )
-
-        targets = [(f.getEntryPoint(), "direct") for f in externals]
-        targets += [(t.getEntryPoint(), "thunk") for t in thunks]
-        for target, via in targets:
-            for ref in refs.getReferencesTo(target):
-                src = ref.getFromAddress()
-                if listing.getInstructionContaining(src) is not None:
-                    record(ref, via)
-                    continue
-                block = mem.getBlock(src)
-                data = listing.getDataContaining(src)
-                if data is None or block is None or block.isExecute():
-                    continue
-                # An IAT/GOT slot holding the import's address: its readers use it.
-                for slot_ref in refs.getReferencesTo(data.getAddress()):
-                    if listing.getInstructionContaining(slot_ref.getFromAddress()) is not None:
-                        record(slot_ref, "pointer")
 
         items = sorted(found.values(), key=lambda r: (r.function or "", r.from_address))
         page = paginate_iter((i.model_dump() for i in items), offset, limit)

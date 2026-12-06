@@ -621,6 +621,30 @@ one when any database of the project is open (so it never meets the lock), else 
 worker started for the call. resolve_import reads the library's saved state, or its
 live program when it is open in the same worker (and names that database).
 
+## Call-site arguments (get_call_arguments)
+
+Measured on 12.2 (2026-12-06, `context/measure/probes/probe_callargs.py`):
+
+| Binary | Call in high p-code | Argument varnodes |
+|---|---|---|
+| ELF PLT (`ls`, getenv) | `CALL (ram, <stub entry>)` | string: `COPY (const, <addr>)`, the C text `"TZ"` |
+| PE IAT (`peapp.exe`, pe_add) | `CALL (ram, <IAT slot>)`: the slot, not the import | `(const, 2)`, `(const, 3)` |
+| Mach-O stub (`test_dataflow`, printf) | `CALL (ram, <stub entry>)` | string constant; `r` is a variable |
+| The stub itself | `CALLIND CAST((ram, <slot>))` | skipped: references from a stub are its own jump |
+
+An import's function has `getFunctionThunkAddresses(True)` = every stub (the ELF
+`EXTERNAL` block's and the PLT entry). Sites are `imports_exports.use_sites`, the
+discovery find_import_references uses: references to the entry and the stubs, plus the
+code readers of a non-executable slot holding them. A call matches when its target,
+read through COPY/CAST, is one of those addresses or slots, or a LOAD of a slot. The
+site is the call op at the reference's address; for a slot read (`mov rax,[slot]`)
+the call can come later, so the first unclaimed matching call after it is taken.
+Pages are cut before decompiling, so a page costs one decompile per distinct caller
+(cached per revision). A constant or `PTRSUB(0, c)` is a value; a value at defined
+string data, or a quoted C text with a symbol there, is a string; at another symbol,
+an address. The text of each argument is cut from the decompiled tokens after the
+`ClangFuncNameToken` whose `getPcodeOp()` is the call.
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a

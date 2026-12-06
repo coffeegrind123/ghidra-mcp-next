@@ -6,10 +6,12 @@
 
 tests/live/fixtures/reva/test_dataflow_x86_64 is built from test_dataflow.c:
 transform(seed) { a = seed + 7; b = a * 3; c = b - a; return c; } and main
-calls transform(11). test_cpp_x86_64 (test_cpp_program.cpp): Animal with Dog
-and Cat overriding legs/speak, their tables adjacent in __const, and dispatch()
-calling legs and speak through an Animal pointer. Mach-O x86_64, Apache-2.0,
-from cyberkaida/reverse-engineering-assistant.
+calls transform(11), then printf("%d\\n", r). test_cpp_x86_64
+(test_cpp_program.cpp): Animal with Dog and Cat overriding legs/speak, their
+tables adjacent in __const, and dispatch() calling legs and speak through an
+Animal pointer. Mach-O x86_64, Apache-2.0, from
+cyberkaida/reverse-engineering-assistant. get_call_arguments also runs on
+../pelink/peapp.exe, whose pe_add(2, 3) calls through the IAT.
 """
 
 from __future__ import annotations
@@ -75,6 +77,8 @@ async def _dataflow(rec: Recorder) -> dict[str, Any]:
     )
     ret = [i["address"] for i in mhigh["items"] if "RETURN" in i["op"]][-1]
     out["back_zero"] = await rec.tool("analyze_dataflow", address=ret, direction="backward")
+    out["args_printf"] = await rec.tool("get_call_arguments", function="_printf")
+    out["args_transform"] = await rec.tool("get_call_arguments", function="_transform")
     return out
 
 
@@ -107,6 +111,11 @@ async def _scenario(work: Path) -> dict[str, Any]:
         shutil.copy(FIXTURES / cpp.name, cpp)
         await _open(rec, cpp)
         out["cpp"] = await _cpp(rec)
+        # PE: pe_add(2, 3) is a call [IAT slot], no stub.
+        pe = work / "peapp.exe"
+        shutil.copy(FIXTURES.parent / "pelink" / pe.name, pe)
+        await _open(rec, pe)
+        out["args_pe"] = await rec.tool("get_call_arguments", function="pe_add")
         return out
 
 
@@ -210,3 +219,29 @@ def test_find_vtable_callers(run):
 def test_analyze_vtable_refuses_code(run):
     bad = run["cpp"]["not_a_table"]
     assert bad["is_error"] and bad["error_type"] == "NotFound"
+
+
+def _site(result: dict[str, Any]) -> dict[str, Any]:
+    assert result["total"] == 1, result
+    return result["items"][0]
+
+
+def test_call_arguments_string_and_expression(run):
+    site = _site(run["dataflow"]["args_printf"])
+    assert site["via"] == "thunk", site
+    fmt, value = site["args"]
+    assert (fmt["kind"], fmt["string"], fmt["text"]) == ("string", "%d\n", '"%d\\n"'), fmt
+    assert value["kind"] == "expression" and value["text"], value
+
+
+def test_call_arguments_constant_to_internal_function(run):
+    site = _site(run["dataflow"]["args_transform"])
+    assert site["via"] == "direct", site
+    assert [(a["kind"], a["value"]) for a in site["args"]] == [("constant", 11)], site
+    assert "_transform(" in site["call"], site
+
+
+def test_call_arguments_through_iat_slot(run):
+    site = _site(run["args_pe"])
+    assert site["via"] == "pointer", site
+    assert [(a["kind"], a["value"]) for a in site["args"]] == [("constant", 2), ("constant", 3)]
