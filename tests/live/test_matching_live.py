@@ -21,6 +21,8 @@ from fastmcp.client.transports import StdioTransport
 from tests.live.test_ghidra_live import GHIDRA, SAMPLE, pytestmark  # noqa: F401
 
 STRUCT = "typedef struct prop_ctx { int fd; char name[16]; } prop_ctx_t;"
+# The target's own, different struct at the same path: propagation must not touch it.
+LOCAL_STRUCT = "struct prop_ctx { long other; };"
 
 
 async def _scenario(work: Path) -> dict[str, Any]:
@@ -95,6 +97,14 @@ async def _scenario(work: Path) -> dict[str, Any]:
         )
         assert documented.get("applied"), documented
 
+        local = await call(
+            "batch",
+            database=dst,
+            label="local type",
+            ops=[{"tool": "parse_c_source", "params": {"source": LOCAL_STRUCT}}],
+        )
+        assert local.get("applied"), local
+
         out["dry"] = await call(
             "propagate_documentation", source_database=src, target_database=dst, dry_run=True
         )
@@ -119,6 +129,9 @@ async def _scenario(work: Path) -> dict[str, Any]:
         )
         out["struct"] = await call(
             "call", tool="get_data_type", arguments={"name": "prop_ctx_t"}, database=dst
+        )
+        out["local_struct"] = await call(
+            "call", tool="get_structure", arguments={"name": "prop_ctx"}, database=dst
         )
         out["undo"] = await call("undo", database=dst)
         out["after_undo"] = await call(
@@ -155,3 +168,10 @@ def test_propagates_name_prototype_and_comments(run):
 def test_one_undo_step_removes_it_all(run):
     assert run["undo"]["step"].startswith("MCP: propagate from ")
     assert run["after_undo"]["name"] != "prop_open"
+
+
+def test_target_type_at_the_same_path_is_kept(run):
+    # Resolving prop_ctx_t with Ghidra's KEEP_HANDLER replaced the target's own
+    # struct prop_ctx with the source's (design.md "Type archives").
+    names = [m["name"] for m in run["local_struct"]["members"]]
+    assert names == ["other"], run["local_struct"]

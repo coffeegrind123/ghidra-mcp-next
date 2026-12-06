@@ -624,29 +624,15 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool(name="_import_types", annotations=ANNO_MUTATE, tags={"internal"})
     @session.require_open
     def import_types(archive: str) -> dict:
-        """Internal: add the archive's data types, keeping existing same-path types."""
-        from ghidra.program.model.data import (  # noqa: PLC0415
-            DataTypeConflictHandler,
-            FileDataTypeManager,
-        )
-        from java.io import File  # noqa: PLC0415
+        """Internal: add the archive's data types; the program's own differing ones stay.
 
-        dtm = session.program.getDataTypeManager()
-        src = FileDataTypeManager.openFileArchive(File(archive), False)
-        added, kept = [], []
-        try:
-            it = src.getAllDataTypes()
-            while it.hasNext():
-                dt = it.next()
-                path = str(dt.getPathName())
-                if dtm.getDataType(path) is not None:
-                    kept.append(path)
-                    continue
-                dtm.resolve(dt, DataTypeConflictHandler.KEEP_HANDLER)
-                added.append(path)
-        finally:
-            src.close()
-        return {"added": added, "kept_existing": kept}
+        Same rules as import_data_types with conflict "keep": Ghidra's KEEP_HANDLER
+        would overwrite a differing local type that a new type uses.
+        """
+        from re_mcp_ghidra.tools.type_archives import import_types as run  # noqa: PLC0415
+
+        got = run(archive, [], "", "keep")
+        return {"added": got["added"] + got["renamed"], "kept_existing": got["kept"]}
 
 
 def _callee_fact(callee) -> dict[str, str]:

@@ -697,6 +697,33 @@ inside an item must be where one of its members starts (the innermost such membe
 read); between members is refused with the containing item named. Depth and elements
 per level are capped (default 4 and 64) and each cut says how much was left out.
 
+## Type archives (export_data_types, import_data_types)
+
+Measured on 12.2 (2026-12-06, `execute` probes on `/bin/true`, plus Ghidra's source):
+
+- `FileDataTypeManager.createFileArchive` refuses an existing file
+  (`DuplicateFileException`); export deletes it first only with `overwrite`. Resolving a
+  type into the archive brings every type it uses (`/ELF/Elf64_Dyn` brought
+  `Elf64_DynTag` and `qword`).
+- **`KEEP_HANDLER` does not keep.** A differing local type at the same path counts as
+  equivalent under it (`StructureDB.isEquivalent`: USE_EXISTING means equivalent), and
+  `resolveDataTypeWithSource` then calls `replaceEquivalentLocalWithSourceDataType`,
+  which overwrites the local type with the archive's. Measured: a local `{int x}`
+  became the archive's `{char y}`. `DEFAULT_HANDLER` adds `<name>.conflict` and leaves
+  the local type; `REPLACE_HANDLER` overwrites.
+- `resolve` prefers an identical `<name>.conflict` sibling: once one exists,
+  `REPLACE_HANDLER` settles on it and the type at the path stays as it was.
+
+So import never uses KEEP_HANDLER. Before resolving, every chosen type and every type it
+uses is compared with the program's (`isEquivalent`, no handler). keep: differing chosen
+types are skipped, the rest resolve with DEFAULT_HANDLER, so a differing type they use
+comes in as `.conflict`. rename: DEFAULT_HANDLER. replace: each differing local type is
+overwritten with `replaceWith` first, then REPLACE_HANDLER; it is reported replaced only
+if it is identical afterwards. Documentation transfer (`_import_types`, used by
+propagate_documentation) used KEEP_HANDLER and overwrote a target's own type that a
+transferred type used (`test_target_type_at_the_same_path_is_kept`); it now runs the
+keep rules above.
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a
