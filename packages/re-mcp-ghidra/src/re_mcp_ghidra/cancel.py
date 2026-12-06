@@ -13,7 +13,8 @@ id. A cancel for a database:
   ``register()``): Ghidra work that checks its monitor stops with
   CancelledException;
 - sets the job's flag, which Python code polls at safe points (``check()``,
-  and the per-line trace hook of execute and Python scripts).
+  and execute's and Python scripts' guard, ``script_guard``, which the cancel
+  arms to stop the script at its next line).
 
 Nothing is interrupted at an arbitrary point: a job ends through its own
 error path, so its transaction rolls back as for any failure. Auto-analysis is

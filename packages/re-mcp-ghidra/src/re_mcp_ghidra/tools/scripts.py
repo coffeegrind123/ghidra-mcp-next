@@ -14,10 +14,10 @@ from typing import Annotated
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
-from re_mcp_ghidra import cancel
+from re_mcp_ghidra import cancel, script_guard
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import ANNO_MUTATE_NON_IDEMPOTENT, ANNO_READ_ONLY
-from re_mcp_ghidra.programmable import MAX_STDOUT_CHARS, _cap, _deadline, _transaction, revision
+from re_mcp_ghidra.programmable import MAX_STDOUT_CHARS, _cap, _transaction, revision
 from re_mcp_ghidra.session import session
 
 # Searched by bare script name, after Ghidra's own script directories.
@@ -228,7 +228,7 @@ def register(mcp: FastMCP) -> None:
             instance.setScriptArgs(list(args or []))
             with _transaction(f"script {os.path.basename(path)}", keep=True) as tx:
                 try:
-                    with _deadline(timeout_s, filename=path):
+                    with script_guard.guard(timeout_s, filename=path):
                         instance.execute(state, controls)
                     cancel.check()
                     if monitor.didTimeout():

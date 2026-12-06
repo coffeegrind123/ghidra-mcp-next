@@ -31,14 +31,13 @@ import io
 import json
 import logging
 import re
-import sys
-import time
 from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, validate_call
 from pydantic import ValidationError as PydanticValidationError
 
+from re_mcp_ghidra import script_guard
 from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.session import session
@@ -520,40 +519,6 @@ def _globals(stdout: io.StringIO) -> dict[str, Any]:
     }
 
 
-@contextlib.contextmanager
-def _deadline(seconds: float, filename: str = "<execute>"):
-    """Raise TimeoutError from the script once *seconds* have passed.
-
-    Checked on every Python line (trace hook), so a single long-running Java
-    call can overrun the deadline; it is interrupted at the next Python line.
-    A cancel of the job (re_mcp_ghidra.cancel) raises Cancelled the same way.
-    Only lines of *filename* are traced, so our own code (transaction
-    bookkeeping, finally blocks) is never interrupted.
-    """
-    from re_mcp_ghidra import cancel  # noqa: PLC0415
-
-    end = time.monotonic() + seconds
-
-    def tracer(frame, event, arg):
-        if event == "line":
-            cancel.check()
-            if time.monotonic() > end:
-                raise TimeoutError(f"execute timed out after {seconds:g}s")
-        return tracer
-
-    def global_tracer(frame, event, arg):
-        if frame.f_code.co_filename == filename:
-            return tracer
-        return None
-
-    old = sys.gettrace()
-    sys.settrace(global_tracer)
-    try:
-        yield
-    finally:
-        sys.settrace(old)
-
-
 def _cap(text: str, limit: int) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
@@ -583,7 +548,7 @@ def run_python(
     result: Any = None
     with _transaction(label or "execute", keep=not read_only) as tx:
         try:
-            with _deadline(timeout_s):
+            with script_guard.guard(timeout_s):
                 result = fn()
         except GhidraError as exc:
             raise GhidraError(

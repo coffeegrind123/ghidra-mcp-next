@@ -273,6 +273,7 @@ The default limit is 100 for most tools. Some tools use smaller defaults: 50 for
 | `transforms.py` | Ghidra-specific tool visibility constants — `PINNED_TOOLS` and `MANAGEMENT_TOOLS` frozensets |
 | `resources.py` | MCP resources — read-only, cacheable context endpoints |
 | `programmable.py` | Worker side of `batch` and `execute`: tool registry, `$N` references, the single outer transaction, guards and replay |
+| `script_guard.py` | Deadline and cancel for `execute` and Python scripts: the script runs untraced until a timer or the cancel switches on `sys.monitoring` line events, which stop it at its next line |
 | `project_index.py` | Reads a `.gpr` project's file index without a JVM (`list_project_files`) |
 | `server_url.py` | Parses `ghidra://host[:port]/repository/path` URLs (no JVM) |
 | `server_projects.py` | Ghidra Server connections and the local projects bound to repositories |

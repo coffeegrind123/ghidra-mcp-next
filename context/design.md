@@ -73,8 +73,15 @@ execute(database, code, read_only=False, label="", timeout_s=30, if_revision=Non
   returning the same dict the MCP tool returns), and the `ghidra`/`java` packages.
 - Same transaction model as `batch`: one undo step, exception → rollback.
   `read_only=True` always aborts, so a read-only script cannot change the program.
-- `timeout_s` (≤ 600) is enforced between Python lines (trace hook); a single long
-  Java call can overrun it. stdout capped at 64 KiB, result at 256 KiB (`truncated`).
+- `timeout_s` (≤ 600) and cancel stop the script at its next Python line
+  (`re_mcp_ghidra.script_guard`); a single long Java call can overrun the deadline.
+  The script runs untraced: a timer or the cancel switches on `sys.monitoring` LINE
+  events, whose callback raises in the script's frames only. The always-on
+  `sys.settrace` hook it replaced made a pure-Python loop 13.2x slower (measured,
+  repo-survey.md "Tier 2"); with the guard the same loop runs at 1.02x of unguarded
+  code and a JPype loop at 0.98x, and a busy or sleeping loop with `timeout_s=2` stops
+  at 2.01 s (12.2, `probes/probe_guard.py`). If another tool holds both free monitoring ids (3, 4),
+  the trace hook is the fallback. stdout capped at 64 KiB, result at 256 KiB (`truncated`).
 - Off with `GHIDRA_MCP_DISABLE_EXECUTE=1`.
 
 Upstream's `execute` (RestrictedPython in the supervisor that can only chain
@@ -578,7 +585,7 @@ when its own request is cancelled, so the worker never learned of it any other w
 | Supervisor | `_signal_cancel` fires `_cancel` (an async worker tool, so it runs on the MCP thread while the main thread is busy) with the database id in `_meta`. `call_on_host` does the same for import_directory, under its own job id. |
 | Worker jobs | `call_ghidra` makes each call a `cancel.Job` tagged with its database. A cancel drops the database's queued jobs (future cancelled before it starts) and cancels every monitor its running job registered; jobs of other databases are untouched. |
 | Monitors | `cancel.job_monitor()` (a cancellable TaskMonitorAdapter registered with the job) replaces `TaskMonitor.DUMMY` in decompiles, parallel decompiles, CFG and call-graph walks, byte search, hashing, Function ID, constant propagation, structure inference, export and signature apply; the analysis deadline and script time limit wrap it (`TimeoutTaskMonitor.timeoutIn(.., delegate)`, on 12.0.3 and 12.2). Saves, checkout/checkin, FlatProgramAPI and VT internals keep DUMMY. |
-| Python | `check()` at safe points (search_decompiled per function, import per file, link pass per program); the per-line trace hook of execute and Python scripts raises Cancelled only inside the user's code, never in our transaction bookkeeping. execute's `monitor` is the job monitor. |
+| Python | `check()` at safe points (search_decompiled per function, import per file, link pass per program); execute's and Python scripts' guard (`script_guard`, monitoring switched on by the cancel) raises Cancelled at the script's next line, only inside the user's code, never in our transaction bookkeeping. execute's `monitor` is the job monitor. |
 | Outcome | A cancelled job fails through its own error path (`error_type: Cancelled`) and its transaction rolls back. Auto-analysis keeps what it found and is not marked analyzed, as with its deadline and with Cancel in the GUI (`status: analysis_cancelled`). |
 | SIGUSR1 | Now handled: a C-level handler's wakeup fd is read by a thread that cancels the running job (Python handlers run only between bytecodes on the main thread, which is in Java during long work). A stray signal never kills a worker. |
 
