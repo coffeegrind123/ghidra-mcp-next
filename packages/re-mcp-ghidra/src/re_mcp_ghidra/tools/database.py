@@ -48,6 +48,12 @@ class DatabaseInfoResult(BaseModel):
     analyzed: bool = Field(
         description="Auto-analysis ran to completion (false after a deadline stopped it)."
     )
+    executable_sha256: str = Field(
+        description="SHA-256 of the imported file, lowercase hex; empty if Ghidra stored none."
+    )
+    executable_md5: str = Field(
+        description="MD5 of the imported file, lowercase hex; empty if Ghidra stored none."
+    )
 
 
 class SaveDatabaseResult(BaseModel):
@@ -116,7 +122,9 @@ def register(mcp: FastMCP) -> None:
         Use first on a newly opened database to orient. Returns {file_path,
         file_type, processor, compiler_spec, bitness, endian, min_address,
         max_address, image_base, function_count, memory_block_count,
-        entry_point_count, capabilities, analyzed}.
+        entry_point_count, capabilities, analyzed, executable_sha256,
+        executable_md5}. The hashes are of the file as imported, for matching the
+        program against a sample or a hash lookup.
         """
         from ghidra.program.util import GhidraProgramUtilities  # noqa: PLC0415
 
@@ -147,6 +155,8 @@ def register(mcp: FastMCP) -> None:
             entry_point_count=entry_count,
             capabilities=session.capabilities,
             analyzed=bool(GhidraProgramUtilities.isAnalyzed(program)),
+            executable_sha256=str(program.getExecutableSHA256() or "").lower(),
+            executable_md5=str(program.getExecutableMD5() or "").lower(),
         )
 
     @mcp.tool(annotations=ANNO_MUTATE, tags={"database"})

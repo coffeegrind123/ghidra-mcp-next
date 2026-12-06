@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -83,6 +84,7 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         rec.database = db
         out["ready"] = await rec("wait_for_analysis", database=db)
 
+        out["info"] = await rec.tool("get_database_info")
         funcs = await rec.tool("list_functions", limit=2)
         first, second = funcs["items"][0], funcs["items"][1]
         out["first"], out["second"] = first, second
@@ -1563,6 +1565,12 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     binary = work / "sample"
     shutil.copy(SAMPLE, binary)
     return asyncio.run(_scenario(binary))
+
+
+def test_database_info_hashes_the_executable(run):
+    data = Path(SAMPLE).read_bytes()
+    assert run["info"]["executable_sha256"] == hashlib.sha256(data).hexdigest()
+    assert run["info"]["executable_md5"] == hashlib.md5(data).hexdigest()
 
 
 def test_internal_tools_never_listed(run):
