@@ -849,9 +849,12 @@ class ToolTransform(CatalogTransform):
             returning the same dict it returns over MCP), and the `ghidra`/`java`
             packages (`from ghidra.program.model.symbol import SourceType`).
 
-            Returns {result, stdout, applied, undo_name, revision, truncated}.
+            Returns {result, stdout, applied, undo_name, revision, truncated, cuts}.
             Limits: timeout_s (checked between Python lines), stdout 64 KiB,
-            result 256 KiB.
+            result 256 KiB. An oversized result keeps its shape: lists and dicts
+            keep their first entries and long strings their head, each cut listed
+            in cuts as {path, kind, kept, total}. The next execute gets the whole
+            previous result as `last_result`.
 
             Failure halfway (any exception, timeout): the whole transaction is
             rolled back and NOTHING is changed; the error carries error_type, the

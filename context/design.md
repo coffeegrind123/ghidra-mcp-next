@@ -63,14 +63,17 @@ Also inside the worker, on the main thread.
 
 ```
 execute(database, code, read_only=False, label="", timeout_s=30, if_revision=None,
-        operation_id=None) -> {result, stdout, revision, truncated}
+        operation_id=None) -> {result, stdout, revision, truncated, cuts}
 ```
 
 - Python 3 (CPython via pyghidra/JPype, not Jython). The body is a function body:
   `return` gives the result (JSON-serialisable; Java objects are `str()`-ed).
 - Globals: `program` (also `currentProgram`), `flat` (FlatProgramAPI), `monitor`,
   `toAddr`, `decompile(func_or_addr) -> str`, `tools.<name>(**params)` (every tool,
-  returning the same dict the MCP tool returns), and the `ghidra`/`java` packages.
+  returning the same dict the MCP tool returns), `last_result` (the previous successful
+  execute's whole result on this database, before any cut; kept in `Session.scratch`,
+  safe because `_execute` is a write tool and never runs on the read lane), and the
+  `ghidra`/`java` packages.
 - Same transaction model as `batch`: one undo step, exception → rollback.
   `read_only=True` always aborts, so a read-only script cannot change the program.
 - `timeout_s` (≤ 600) and cancel stop the script at its next Python line
@@ -81,7 +84,16 @@ execute(database, code, read_only=False, label="", timeout_s=30, if_revision=Non
   repo-survey.md "Tier 2"); with the guard the same loop runs at 1.02x of unguarded
   code and a JPype loop at 0.98x, and a busy or sleeping loop with `timeout_s=2` stops
   at 2.01 s (12.2, `probes/probe_guard.py`). If another tool holds both free monitoring ids (3, 4),
-  the trace hook is the fallback. stdout capped at 64 KiB, result at 256 KiB (`truncated`).
+  the trace hook is the fallback.
+- stdout is capped at 64 KiB as text. A result over 256 KiB is cut by structure
+  (`re_mcp_ghidra.script_output.shrink`), so it stays valid JSON of the same shape:
+  strings over 1 KiB first, then the entries of every list and dict (first ones kept),
+  then strings down to 32 chars; `cuts` lists each cut by JSON path (10 at most, then a
+  count). Only a value that still does not fit (deep nesting) is cut as text. The old
+  cut as text left the agent a broken JSON string and nothing to recover the rest.
+- Errors carry a fix when one is known (`script_output.hint`): closest names for a
+  misspelt attribute (from `dir()` of the object) or global, and "a lookup found nothing"
+  for an attribute read on None.
 - Off with `GHIDRA_MCP_DISABLE_EXECUTE=1`.
 
 Upstream's `execute` (RestrictedPython in the supervisor that can only chain

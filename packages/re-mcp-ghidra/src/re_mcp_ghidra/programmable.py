@@ -40,6 +40,7 @@ from pydantic import ValidationError as PydanticValidationError
 from re_mcp_ghidra import script_guard
 from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
+from re_mcp_ghidra.script_output import hint, shrink
 from re_mcp_ghidra.session import session
 
 log = logging.getLogger(__name__)
@@ -495,6 +496,11 @@ def _decompile(target: Any, timeout_s: int = 60) -> str:
         iface.dispose()
 
 
+def _last_result() -> dict[str, Any]:
+    """The previous successful execute's whole result on this database ({"value": ...})."""
+    return session.scratch("execute.last_result", dict)
+
+
 def _globals(stdout: io.StringIO) -> dict[str, Any]:
 
     program = session.program
@@ -514,6 +520,8 @@ def _globals(stdout: io.StringIO) -> dict[str, Any]:
         "toAddr": flat.toAddr,
         "decompile": _decompile,
         "tools": _Tools(),
+        # The previous execute's result before any cut (None on the first run).
+        "last_result": _last_result().get("value"),
         "json": json,
         "re": re,
     }
@@ -558,9 +566,10 @@ def run_python(
                 revision=revision(),
             ) from exc
         except Exception as exc:
+            fix = hint(exc, env)
             raise GhidraError(
-                f"{type(exc).__name__}: {exc}. Nothing was changed: the script's "
-                "transaction was rolled back.",
+                f"{type(exc).__name__}: {exc}. {fix + ' ' if fix else ''}Nothing was changed: "
+                "the script's transaction was rolled back.",
                 error_type="TimeoutError" if isinstance(exc, TimeoutError) else "ScriptError",
                 line=_script_line(exc),
                 stdout=_cap(stdout.getvalue(), MAX_STDOUT_CHARS)[0],
@@ -568,15 +577,14 @@ def run_python(
             ) from exc
 
     data = to_json(result)
-    text = json.dumps(data, default=str)
-    truncated = False
-    if len(text) > MAX_RESULT_CHARS:
-        data, truncated = _cap(text, MAX_RESULT_CHARS)
+    _last_result()["value"] = data
+    data, cuts = shrink(data, MAX_RESULT_CHARS)
     out_text, out_truncated = _cap(stdout.getvalue(), MAX_STDOUT_CHARS)
     out = {
         "result": data,
         "stdout": out_text,
-        "truncated": truncated or out_truncated,
+        "truncated": bool(cuts) or out_truncated,
+        "cuts": cuts,
         "applied": tx["committed"],
         "read_only": read_only,
         "undo_name": tx["undo_name"],

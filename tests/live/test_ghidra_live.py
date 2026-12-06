@@ -182,6 +182,18 @@ async def _scenario(binary: Path) -> dict[str, Any]:
             code=f"tools.rename_function(address={first['start']!r}, new_name='e')\n1/0",
         )
         out["after_error"] = await rec.tool("get_function", address=first["start"])
+        out["exec_big"] = await rec(
+            "execute", database=db, read_only=True, code="[{'i': i} for i in range(100_000)]"
+        )
+        out["exec_last"] = await rec(
+            "execute", database=db, read_only=True, code="len(last_result)"
+        )
+        out["exec_java_typo"] = await rec(
+            "execute", database=db, read_only=True, code="currentProgram.getFunctionManger()"
+        )
+        out["exec_name_typo"] = await rec(
+            "execute", database=db, read_only=True, code="currentProgam.getName()"
+        )
         out["undo"] = await rec.tool("undo")
         out["blocked"] = await rec("batch", database=db, ops=[{"tool": "undo", "params": {}}])
         out["call_internal"] = await rec("call", tool="_batch", arguments={}, database=db)
@@ -1676,6 +1688,20 @@ def test_failing_script_rolls_back(run):
 def test_failing_python_script_rolls_back(run):
     assert run["python_fail"].get("error_type") == "ScriptError", run["python_fail"]
     assert run["after_python_fail"]["name"] != "should_not_stick"
+
+
+def test_execute_cuts_a_big_result_by_structure(run):
+    big = run["exec_big"]
+    assert big["truncated"] is True
+    assert isinstance(big["result"], list) and big["result"][0] == {"i": 0}
+    assert big["cuts"][0]["path"] == "$" and big["cuts"][0]["total"] == 100_000
+    # The next execute sees the whole value.
+    assert run["exec_last"]["result"] == 100_000
+
+
+def test_execute_errors_suggest_the_name_meant(run):
+    assert "getFunctionManager" in run["exec_java_typo"]["error"]
+    assert "Did you mean: currentProgram" in run["exec_name_typo"]["error"]
 
 
 def test_script_timeout_rolls_back(run):
