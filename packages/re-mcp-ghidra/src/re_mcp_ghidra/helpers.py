@@ -329,17 +329,26 @@ def set_symbol_name(symbol, name: str) -> None:
     "net::proto::parse" puts the symbol named "parse" in namespace net::proto,
     creating the namespaces that are missing, as Ghidra's rename dialog does.
     Ghidra's own setName would store the whole string as one name in the
-    current namespace (measured on 12.2). A bare name keeps the namespace.
+    current namespace (measured on 12.2). A bare name keeps the namespace;
+    "::name" or "Global::name" moves the symbol to the global namespace.
+    SymbolPath strips "Global::" itself but keeps a leading "::" as part of
+    the first name ("::a::b" -> namespace "::a"), so that is stripped here.
     """
     from ghidra.app.util import NamespaceUtils, SymbolPath  # noqa: PLC0415
     from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
 
-    path = SymbolPath(name)
+    rooted = name.startswith(("::", "Global::"))
+    path = SymbolPath(name.removeprefix("::"))
     parent = path.getParent()
+    program = symbol.getProgram()
+    if parent is None and rooted:
+        symbol.setNameAndNamespace(
+            path.getName(), program.getGlobalNamespace(), SourceType.USER_DEFINED
+        )
+        return
     if parent is None:
         symbol.setName(name, SourceType.USER_DEFINED)
         return
-    program = symbol.getProgram()
     namespace = NamespaceUtils.createNamespaceHierarchy(
         parent.getPath(), None, program, SourceType.USER_DEFINED
     )

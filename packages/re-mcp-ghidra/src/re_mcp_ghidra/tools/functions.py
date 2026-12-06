@@ -405,7 +405,8 @@ def register(mcp: FastMCP) -> None:
             str,
             Field(
                 description="New function name (user-defined); a '::' path also moves it "
-                "into that namespace, creating it if needed. Example: 'net::parse_config'"
+                "into that namespace, creating it if needed; '::name' moves it back to the "
+                "global namespace. Example: 'net::parse_config'"
             ),
         ],
     ) -> RenameResult:

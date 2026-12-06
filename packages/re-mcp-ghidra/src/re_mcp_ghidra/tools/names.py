@@ -141,7 +141,8 @@ def register(mcp: FastMCP) -> None:
             str,
             Field(
                 description="New name for the symbol; a '::' path also moves it into that "
-                "namespace, creating it if needed. Example: 'net::g_config_key'"
+                "namespace, creating it if needed; '::name' moves it back to the global "
+                "namespace. Example: 'net::g_config_key'"
             ),
         ],
     ) -> RenameResult:
@@ -149,7 +150,8 @@ def register(mcp: FastMCP) -> None:
 
         Works for any address (data, code labels, function entries); rename_function
         is the function-specific variant. "ns::name" moves the symbol into namespace
-        ns (created when missing); a bare name keeps its namespace. Returns address,
+        ns (created when missing), "::name" moves it to the global namespace, and a bare
+        name keeps its namespace. Returns address,
         old_name (the address itself when there was no symbol) and new_name.
         """
         from ghidra.program.model.symbol import SourceType  # noqa: PLC0415

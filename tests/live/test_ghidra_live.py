@@ -1015,6 +1015,17 @@ async def _namespace_cases(rec: Recorder, db: str, target: str) -> dict[str, Any
     out["sym"] = await rec.tool("rename_symbol", address=addr, new_name="net::g_cfg")
     out["sym_where"] = await where(addr)
     out["bad"] = await rec.tool("rename_symbol", address=addr, new_name="net::")
+    # Back to the global namespace: SymbolPath gives these no parent, and the whole
+    # string was stored as one name ("net::::g_top").
+    out["to_global"] = await rec.tool("rename_symbol", address=addr, new_name="::g_top")
+    out["to_global_where"] = await where(addr)
+    await rec.tool("rename_symbol", address=addr, new_name="net::g_cfg")
+    out["to_global_named"] = await rec.tool(
+        "rename_symbol", address=addr, new_name="Global::g_top2"
+    )
+    out["to_global_named_where"] = await where(addr)
+    await rec.tool("rename_symbol", address=addr, new_name="::top::g3")
+    out["rooted_nested_where"] = await where(addr)
     return out
 
 
@@ -2448,6 +2459,13 @@ def test_qualified_names_create_namespaces(run):
     assert ns["sym"]["is_error"] is False, ns["sym"]
     assert ns["sym_where"] == ["g_cfg", "net"]
     assert ns["bad"]["is_error"] is True, ns["bad"]
+
+
+def test_a_rooted_name_moves_to_the_global_namespace(run):
+    ns = run["ns"]
+    assert ns["to_global_where"] == ["g_top", "Global"], ns["to_global"]
+    assert ns["to_global_named_where"] == ["g_top2", "Global"], ns["to_global_named"]
+    assert ns["rooted_nested_where"] == ["g3", "top"]
 
 
 def test_x86_assembly_is_respelled(run):
