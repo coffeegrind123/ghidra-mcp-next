@@ -426,3 +426,98 @@ MAYBE, measurement named:
   set_decompiler_comment(line=) stays on the first token's address, which the
   decompiler places above the line more often (design.md "Decompiled line
   addresses").
+
+## Tier 2: other Ghidra MCP servers (surveyed 2026-12-05)
+
+Read by three read-only agents with gh; claims about our own code spot-checked
+(`programmable.py` always runs `sys.settrace` and cuts an oversized result as a
+string; nothing writes a switch override or adds bitfields; `getExecutableSHA256` is
+read only for the reopen warning, `session.py:122`). Sources and notes were in the
+session scratchpad. Read at:
+
+| Repo (licence) | SHA |
+|---|---|
+| hjtrbo/PcmHackMCP (Apache-2.0) | 2db9a8430713013dcc9c21304c4080207d65313a |
+| ByteLandTechnology/ghidra-mcp (MIT) + ghidra-bridge | c96674ea9ed88e7abd719d11def9a318e7f5bebf, f1f3525934b24dcd854659b36913915d0c2d9f62 |
+| ByteLandTechnology/ghidra-lsp (MIT) | abed528f7174c77f9dbd80dea9a4ddbadaccdf6d |
+| jaenster/ghidra-mcp (MIT) | 911d23d8c2c86fd2096e937b33ce7d124e2ef7d8 |
+| TheFlashBold/Better-Ghidra-MCP (MIT) | 0a71d19be59c21ee7ac3437acff7db5264c0759a |
+| ghidra-user-jp/mecha_ghidra (Apache-2.0) | 79b884be672fe7c1fcc922c73290d1cf02472c58 |
+| 13bm/GhidraMCP (Apache-2.0) | 954f91f11fe0d20b20cc20842f273db47e25abcc |
+| AuraFriday/ghidra_mcp (Apache-2.0) | 695892d02d769b4f6970142134df1301162607c0 |
+| wagonbomb/kawaiidra-mcp (MIT) | e21e2d88c0ddafe0816d77b91e9d01483f4ac444 |
+| wooyunsec/ghidra-headless-mcp (GPL-2.0) | 70107ad0afa64c112c459e2e11c3c38c7897abb8 |
+| president-xd/revula (GPL-3.0, ideas only) | 6c7ceb9267dd2a75da1865cc21c70b273679b30e |
+| Jondalar/C64ReverseEngineeringMCP (GPL-3.0, ideas only) | 5b87d23b7be3ce1576ef4e443e9b6b45aa7c8ca0 |
+| DaCodeChick/GhidraMCP (Apache-2.0) | b743d5d034e4f2d7573beaa1d6ab73293b06806a |
+| MartijnvanPraag/GhidraMCP (Apache-2.0) | 16af2a70b13e7f6c9cac29f898d4c6c48eca19ad |
+| wellingtonlee/ghidra-docker-mcp (MIT) | 312692758921cae2ca77c8c59ead2dae578f8f10 |
+
+PORT (reimplemented from Ghidra's API; GPL sources are ideas only):
+1. Argument values at every call site of a callee, per parameter: constant, string,
+   symbol, or the decompiler's expression, from the CALL p-code op; direct, thunk and
+   IAT/GOT calls (MartijnvanPraag `functions_list_call_args`, regex over C; C64 PASSES
+   edges). Ours: `find_decompiled_calls` returns callee and address only.
+2. `set_switch_override`: write a decompiler jump-table override for "Could not
+   recover jumptable" (jaenster `AnalysisOps.java:1339`). Ours only reads switches.
+3. Whole-type `.gdt` export/import (jaenster `DataTypeOps.java:1286`). Ours: internal
+   `_export_types`, and `apply_function_signatures` (signatures only).
+4. `read_data_value`: a defined struct/array instance as a typed tree, pointers to
+   symbols, enums and strings decoded (jaenster `DataTypeOps.java:905`).
+5. Executable SHA-256 and MD5 in `get_database_info` (jaenster issues §16).
+6. Bitfields: `add_struct_member("uint:4")` and bit offset/size in `get_structure`
+   (jaenster `DataTypeOps.java:540`). Measured: `parse_c_source` already creates them;
+   `add_struct_member` refuses "uint:4"; `get_structure` hides the bit offset.
+7. `execute`: structure-aware truncation, full value kept for the next call (mecha
+   `runtime/serialize.py`).
+8. `execute`: fix hints on errors, did-you-mean on Java/Python attributes (mecha
+   `runtime/hints.py`). Ours reports `Type: message` only.
+9. `execute`: deadline/cancel check via `sys.monitoring` switched on when needed,
+   instead of always-on `sys.settrace` (mecha design §3.5). Measured by the survey on
+   the installed server: pure-Python loop 9.4x slower under execute, JPype loop 2.1x.
+   Re-measured on the working tree (12.2, `probe_trace.py`, best of 3, same functions
+   with the hook on and then off in one execute): pure-Python loop 1.23 s vs 0.093 s
+   (13.2x); a loop of JPype calls 0.109 s vs 0.083 s (1.3x).
+
+MAYBE (measurement named):
+- BSim database corpus queries (DaCodeChick, mecha `api/bsim.py`): naming rate and speed
+  against FID on a stripped library with an H2 corpus built from debug builds.
+- Similar functions within one program (kawaiidra `find_similar_functions`; ours
+  refuses same-database matching, `matching.py:358`): precision@10 of BSim/fuzzy
+  features against a histogram scorer and size alone.
+- Persistent typed findings, claims and open questions (C64 knowledge graph; reopens the
+  bethington property-map SKIP): two-session cold-start task, with and without a store.
+- `change_impact` with an explicit unknown class (C64 `src/cost/impact.ts`): on 5 real
+  edits, anything a batch of `get_call_graph` + `get_xrefs_to` misses.
+- Ghidra API and recipe search for `execute` (mecha, wellingtonlee): share of execute
+  errors that are wrong Java attribute names.
+- Persistent `execute` variables per session (mecha): repeated lookups across calls.
+- Offline API-hash resolution over export names (MartijnvanPraag, via online HashDB):
+  agent calls and success with `execute` alone on an API-hashing sample.
+- Entropy map per block (MartijnvanPraag, wellingtonlee): packed payload located faster
+  than `list_memory_blocks` + `read_bytes`?
+- Crypto byte tables in data, folded into the ReVa `list_common_constants` MAYBE
+  (kawaiidra, revula): recall and false positives on libcrypto, mbedtls, zlib.
+- JNI RegisterNatives array resolution (kawaiidra's idea; their code does not do it):
+  natives found against `list_exports` on 3-5 Android `.so`.
+- Raw-firmware base-address search before import (revula idea, rbasefind-style): rank-1
+  accuracy and time on raw images with known bases.
+- capa matches onto functions (revula runs the CLI only): first verify capa's Ghidra
+  backend under pyghidra 12.
+- Project checkpoints (ByteLand): `.rep` copy time against undo/re-import on a large project.
+- Change journal and per-op `expect` in batch (jaenster): two-writer sessions.
+- TOON output (jaenster): tokens against JSON on list pages.
+- `detect_table` (jaenster): does `analyze_vtable` already cover dispatch tables?
+- `delete_namespace` (jaenster): do empty namespaces linger after moves?
+- `add_external_function` (13bm): same decompiled result from existing type tools?
+- Durable `operation_id` receipts (mecha): only if workers restart mid-task.
+- OAuth 2.1 and upload slots (jaenster, ByteLand), ROP gadgets/checksec (13bm): only if
+  remote serve or exploitation work comes into scope.
+
+SKIP: PcmHackMCP `run_python` (commits on error; `execute` does more); ghidra-lsp (editor
+front end); Better-Ghidra-MCP and AuraFriday (bethington re-port with stubs; reflection
+DSL under `execute`); wooyunsec (an older snapshot of mrphrazer, 0 commits of its own);
+revula's non-Ghidra tools; the substring/regex malware heuristics everywhere (already
+rejected); emulation (bethington SKIP); suidpit, Dark-Night0, pr0cf5, ismaelcaraballo-afk,
+athukarad109, Bamimore-Tomi, TheStingR, streamerd, konekotech, patchvara (nothing beyond
+what we have, or their own infra).
