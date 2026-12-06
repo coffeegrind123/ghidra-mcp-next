@@ -645,6 +645,21 @@ string data, or a quoted C text with a symbol there, is a string; at another sym
 an address. The text of each argument is cut from the decompiled tokens after the
 `ClangFuncNameToken` whose `getPcodeOp()` is the call.
 
+## Switch overrides (set_switch_override)
+
+Read from Ghidra's source and measured on 12.2 and 12.0.3 (2026-12-06, `ls`, a
+5-target switch overridden with 3): the decompiler reads an override from labels in
+the namespace `<function>::override::jmp_<jump address>`: `switch` at the jump,
+`case_<i>` at each target, in case order, plus `format_<fmt>` (12.1+, the case
+display format). `JumpTable(addr, dests, true[, format]).writeOverride(func)` writes
+them (the constructor gained `format` in 12.1); Ghidra's `SwitchOverride.java` also
+adds COMPUTED_JUMP references and calls `CreateFunctionCmd.fixupFunctionBody`, and so
+do we. We replace the jump's COMPUTED_JUMP references rather than add to them, so the
+references, get_switch_info and the override agree; the decompiler printed 3 cases
+after, 5 before. Clearing (`targets=[]`) deletes the references, the `switch` and
+`case_` labels and the namespace once empty; a `format_` label is kept, and on 12.1+
+an override keeps the format it had.
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a

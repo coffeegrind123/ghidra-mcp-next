@@ -33,6 +33,7 @@ signature and documentation.
 | `run_auto_analysis` |  | Run Ghidra's auto-analysis again on the open program, and wait. |
 | `score_documentation` |  | Rank functions by how much documentation they still need, worst first. |
 | `set_program_option` |  | Change one option stored in the program; saved with the database. |
+| `set_switch_override` |  | Tell the decompiler where a computed jump goes when it cannot work it out. |
 
 ## assembler
 

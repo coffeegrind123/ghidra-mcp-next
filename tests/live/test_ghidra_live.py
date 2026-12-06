@@ -22,6 +22,7 @@ import re
 import shutil
 import sys
 import time
+from collections import Counter
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -258,6 +259,7 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["asm"] = await _assembly_cases(rec, out["code_target"])
         out["callproto"] = await _call_prototype_cases(rec, db)
         out["xref_op"] = await _xref_operand_cases(rec, db)
+        out["switch"] = await _switch_override_cases(rec)
         out["padding"] = await _patch_padding_cases(
             rec, db, exclude={first["start"], second["start"], out["callproto"]["pick"]["caller"]}
         )
@@ -1068,6 +1070,36 @@ async def _call_prototype_cases(rec: Recorder, db: str) -> dict[str, Any]:
     out["cleared"] = await rec.tool("set_call_prototype", address=pick["call"], prototype="")
     out["listed_after"] = await rec.tool("list_call_prototypes", address=pick["caller"])
     out["not_call"] = await rec.tool("set_call_prototype", address=pick["caller"], prototype=five)
+    return out
+
+
+async def _switch_override_cases(rec: Recorder) -> dict[str, Any]:
+    """Override a recovered switch with its first three targets, clear it, undo both."""
+    out: dict[str, Any] = {}
+    switches = (await rec.tool("list_switches", limit=200))["items"]
+    # The only switch in its function, so the C's case count is this switch's.
+    per_function = Counter(s["function"] for s in switches)
+    pick = min(
+        (s for s in switches if s["num_cases"] >= 4 and per_function[s["function"]] == 1),
+        key=lambda s: s["num_cases"],
+    )
+    jump = pick["address"]
+    out["targets"] = [
+        c["target"] for c in (await rec.tool("get_switch_info", address=jump))["cases"]
+    ]
+    out["c_before"] = (await rec.tool("decompile_function", address=jump))["decompiled_code"]
+    out["set"] = await rec.tool("set_switch_override", address=jump, targets=out["targets"][:3])
+    out["c_after"] = (await rec.tool("decompile_function", address=jump))["decompiled_code"]
+    out["info_after"] = await rec.tool("get_switch_info", address=jump)
+    out["cleared"] = await rec.tool("set_switch_override", address=jump, targets=[])
+    out["not_jump"] = await rec.tool(
+        "set_switch_override", address=out["targets"][0], targets=out["targets"][:1]
+    )
+    mid = hex(int(out["targets"][0], 16) + 1)
+    out["not_insn"] = await rec.tool("set_switch_override", address=jump, targets=[mid])
+    await rec.tool("undo")
+    await rec.tool("undo")
+    out["restored"] = await rec.tool("get_switch_info", address=jump)
     return out
 
 
@@ -2431,3 +2463,24 @@ def test_short_read_does_not_wait_for_a_long_read(run):
     assert int(read["result"]["start"], 16) == int(function, 16), read["result"]
     # The read went to the read lane: it was answered while the long call still ran.
     assert read["end"] < long["end"], (read["end"] - long["start"], long["end"] - long["start"])
+
+
+def test_switch_override_steers_the_decompiler(run):
+    sw = run["switch"]
+    first3 = sw["targets"][:3]
+    assert not sw["set"]["is_error"], sw["set"]
+    assert sw["set"]["targets"] == first3 and sw["set"]["override"], sw["set"]
+    assert sw["set"]["removed"] == len(sw["targets"]), sw["set"]
+    assert sw["c_before"].count("case ") >= len(sw["targets"]) - 1, sw["c_before"]
+    assert sw["c_after"].count("case ") <= 3 < sw["c_before"].count("case "), sw["c_after"]
+    assert sorted(c["target"] for c in sw["info_after"]["cases"]) == sorted(first3)
+
+
+def test_switch_override_clears_and_refuses(run):
+    sw = run["switch"]
+    assert sw["cleared"]["targets"] == [] and not sw["cleared"]["override"], sw["cleared"]
+    assert sw["cleared"]["removed"] == 3, sw["cleared"]
+    assert sw["not_jump"]["is_error"] and "computed jump" in sw["not_jump"]["error"]
+    assert sw["not_insn"]["is_error"] and "No instruction" in sw["not_insn"]["error"]
+    restored = [c["target"] for c in sw["restored"]["cases"]]
+    assert restored == sw["targets"], sw["restored"]
