@@ -42,12 +42,16 @@ async def main() -> None:
 
     # Without a started worker the catalog holds only the supervisor's tools;
     # writing that would silently drop most of the document.
+    # The same holds for the listed set, read by its own client: an empty Listed
+    # column was written once when that client's list_tools beat the worker.
     names = {t.name for t in tools}
-    if "decompile_function" not in names or len(names) < 100:
-        raise SystemExit(
-            f"Catalog has {len(names)} tools and no worker tools; is GHIDRA_INSTALL_DIR "
-            "set and the machine idle enough for the worker to start? docs/tools.md unchanged."
-        )
+    for label, got in (("Catalog", names), ("Listed set", listed)):
+        if "decompile_function" not in got or (got is names and len(got) < 100):
+            raise SystemExit(
+                f"{label} has {len(got)} tools and no worker tools; is GHIDRA_INSTALL_DIR "
+                "set and the machine idle enough for the worker to start? "
+                "docs/tools.md unchanged."
+            )
 
     groups: dict[str, list] = {}
     for tool in sorted(tools, key=lambda t: t.name):
