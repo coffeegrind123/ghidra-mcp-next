@@ -195,6 +195,13 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["exec_name_typo"] = await rec(
             "execute", database=db, read_only=True, code="currentProgam.getName()"
         )
+        # Above 2**31: JPype picked FlatProgramAPI.toAddr(int) and overflowed.
+        out["exec_toaddr"] = await rec(
+            "execute",
+            database=db,
+            read_only=True,
+            code="return [str(toAddr(0x140000000)), str(toAddr(0x10)), str(toAddr('0x20'))]",
+        )
         out["undo"] = await rec.tool("undo")
         out["blocked"] = await rec("batch", database=db, ops=[{"tool": "undo", "params": {}}])
         out["call_internal"] = await rec("call", tool="_batch", arguments={}, database=db)
@@ -1805,6 +1812,12 @@ def test_execute_cuts_a_big_result_by_structure(run):
 def test_execute_errors_suggest_the_name_meant(run):
     assert "getFunctionManager" in run["exec_java_typo"]["error"]
     assert "Did you mean: currentProgram" in run["exec_name_typo"]["error"]
+
+
+def test_execute_toaddr_takes_a_64_bit_offset(run):
+    assert run["exec_toaddr"].get("result") == ["140000000", "00000010", "00000020"], run[
+        "exec_toaddr"
+    ]
 
 
 def test_script_timeout_rolls_back(run):

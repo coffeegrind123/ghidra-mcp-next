@@ -496,6 +496,23 @@ def _decompile(target: Any, timeout_s: int = 60) -> str:
         iface.dispose()
 
 
+def _to_addr(flat: Any) -> Callable[[Any], Any]:
+    """flat.toAddr that takes any 64-bit offset.
+
+    JPype matches a Python int to toAddr(int) before toAddr(long), so an
+    offset of 2**31 or more (every default x64 PE image base) raised
+    OverflowError. Ints go to the long overload; strings and Address pass through.
+    """
+    from jpype import JLong  # noqa: PLC0415
+
+    def to_addr(value: Any) -> Any:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return flat.toAddr(JLong(value))
+        return flat.toAddr(value)
+
+    return to_addr
+
+
 def _last_result() -> dict[str, Any]:
     """The previous successful execute's whole result on this database ({"value": ...})."""
     return session.scratch("execute.last_result", dict)
@@ -517,7 +534,7 @@ def _globals(stdout: io.StringIO) -> dict[str, Any]:
         "flat": flat,
         # Cancelled with the job: monitor.checkCancelled() in loops stops early.
         "monitor": job_monitor(),
-        "toAddr": flat.toAddr,
+        "toAddr": _to_addr(flat),
         "decompile": _decompile,
         "tools": _Tools(),
         # The previous execute's result before any cut (None on the first run).

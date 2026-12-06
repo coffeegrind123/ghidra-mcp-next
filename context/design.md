@@ -69,7 +69,9 @@ execute(database, code, read_only=False, label="", timeout_s=30, if_revision=Non
 - Python 3 (CPython via pyghidra/JPype, not Jython). The body is a function body:
   `return` gives the result (JSON-serialisable; Java objects are `str()`-ed).
 - Globals: `program` (also `currentProgram`), `flat` (FlatProgramAPI), `monitor`,
-  `toAddr`, `decompile(func_or_addr) -> str`, `tools.<name>(**params)` (every tool,
+  `toAddr` (an int goes to `toAddr(long)`: JPype matched `toAddr(int)` first and
+  raised OverflowError from 2**31 up, measured on 12.2 with `toAddr(0x140000000)`),
+  `decompile(func_or_addr) -> str`, `tools.<name>(**params)` (every tool,
   returning the same dict the MCP tool returns), `last_result` (the previous successful
   execute's whole result on this database, before any cut; kept in `Session.scratch`,
   safe because `_execute` is a write tool and never runs on the read lane), and the
