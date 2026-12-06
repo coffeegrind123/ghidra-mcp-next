@@ -77,6 +77,7 @@ signature and documentation.
 | `list_defined_data` |  | List defined data items: globals, tables, pointers, structures in memory. |
 | `list_memory_blocks` |  | List all memory memory_blocks/blocks. |
 | `read_bytes` |  | Read raw bytes from program memory starting at an address. |
+| `read_data_value` |  | Read a defined data item's value as a typed tree. |
 
 ## database
 

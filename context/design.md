@@ -683,6 +683,20 @@ and rolling back with a refusal naming what would move: that holds for either by
 order without modelling Ghidra's bit numbering. get_structure reports `bit_offset`
 and `bit_size` for bitfield members (null otherwise).
 
+## Data values (read_data_value)
+
+A defined Data item is walked through `getComponent(i)`; each leaf is `Data.getValue()`
+read with its applied type (Scalar signed or unsigned as the type says, Address,
+String, boxed Java numbers). `hasStringValue()` is checked first, so `char[16]` and
+`string-utf8` read as one string, not as elements. Enums add
+`getDefaultValueRepresentation()` (the constant's name, or flags joined); pointers add
+the target's symbol and, when the target is string data, the string. Measured on
+`/bin/true` (12.2): `_DYNAMIC` reads as `Elf64_Dyn` elements whose `d_tag` names
+`DT_NEEDED`, `DT_INIT`, ...; `__DT_INIT_ARRAY` as a pointer to `_INIT_0`. An address
+inside an item must be where one of its members starts (the innermost such member is
+read); between members is refused with the containing item named. Depth and elements
+per level are capped (default 4 and 64) and each cut says how much was left out.
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a

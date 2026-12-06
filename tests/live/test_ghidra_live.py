@@ -261,6 +261,7 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["xref_op"] = await _xref_operand_cases(rec, db)
         out["switch"] = await _switch_override_cases(rec)
         out["bits"] = await _bitfield_cases(rec)
+        out["dv"] = await _data_value_cases(rec)
         out["padding"] = await _patch_padding_cases(
             rec, db, exclude={first["start"], second["start"], out["callproto"]["pick"]["caller"]}
         )
@@ -1071,6 +1072,22 @@ async def _call_prototype_cases(rec: Recorder, db: str) -> dict[str, Any]:
     out["cleared"] = await rec.tool("set_call_prototype", address=pick["call"], prototype="")
     out["listed_after"] = await rec.tool("list_call_prototypes", address=pick["caller"])
     out["not_call"] = await rec.tool("set_call_prototype", address=pick["caller"], prototype=five)
+    return out
+
+
+async def _data_value_cases(rec: Recorder) -> dict[str, Any]:
+    """Typed values of ELF structures the loader defines in every binary."""
+    out: dict[str, Any] = {}
+    out["dynamic"] = await rec.tool("read_data_value", address="_DYNAMIC", max_elements=4)
+    out["init"] = await rec.tool("read_data_value", address="__DT_INIT_ARRAY")
+    strings = (await rec.tool("list_strings", limit=1))["items"]
+    out["string_item"] = strings[0]
+    out["string"] = await rec.tool("read_data_value", address=strings[0]["address"])
+    base_code = "return currentProgram.getImageBase().getOffset()"
+    base = (await rec("execute", database=rec.database, read_only=True, code=base_code))["result"]
+    out["ehdr_cut"] = await rec.tool("read_data_value", address=hex(base), depth=0)
+    out["member"] = await rec.tool("read_data_value", address=hex(base + 0x10))  # e_type
+    out["between"] = await rec.tool("read_data_value", address=hex(base + 0x11))
     return out
 
 
@@ -2530,3 +2547,23 @@ def test_bitfield_clash_is_refused_and_moves_nothing(run):
     assert bits["float"]["is_error"], bits["float"]
     members = {m["name"]: m for m in bits["struct"]["members"]}
     assert "clash" not in members and members["a"]["offset"] == 4, members
+
+
+def test_read_data_value_typed_tree(run):
+    dv = run["dv"]
+    dyn = dv["dynamic"]
+    assert dyn["label"] == "_DYNAMIC" and dyn["type"].startswith("Elf64_Dyn["), dyn
+    elements = dyn["value"]["elements"]
+    assert len(elements) == 4 and "more of" in dyn["value"]["cut"], dyn
+    tags = [e["fields"]["d_tag"] for e in elements]
+    assert all(t["name"].startswith("DT_") and isinstance(t["value"], int) for t in tags), tags
+    init = dv["init"]["value"]
+    assert init["type"] == "pointer" and init["value"].startswith("0x") and init["symbol"], init
+    assert dv["string"]["value"]["value"] == dv["string_item"]["value"], dv["string"]
+
+
+def test_read_data_value_members_and_cuts(run):
+    dv = run["dv"]
+    assert dv["ehdr_cut"]["type"] == "Elf64_Ehdr" and "depth 0" in dv["ehdr_cut"]["value"]["cut"]
+    assert dv["member"]["type"] == "word" and dv["member"]["value"]["value"] == 3  # ET_DYN
+    assert dv["between"]["is_error"] and "Elf64_Ehdr" in dv["between"]["error"], dv["between"]
