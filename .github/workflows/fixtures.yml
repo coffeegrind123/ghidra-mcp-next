@@ -65,3 +65,23 @@ jobs:
           path: |
             tests/live/fixtures/pelink/pelib.dll
             tests/live/fixtures/pelink/peapp.exe
+
+  gotcall:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build an ELF that calls imports through GOT slots (no PLT)
+        working-directory: tests/live/fixtures/gotcall
+        run: |
+          set -eux
+          # -fno-plt: no PLT stubs. No relaxation: the GOT loads stay loads.
+          gcc -O1 -fno-plt -fPIE -pie -Wa,-mrelax-relocations=no -Wl,--build-id=none \
+            -Wl,-z,now -o gotcall gotcall.c
+          ./gotcall
+          objdump -d --no-show-raw-insn gotcall | sed -n '/<got_direct>:/,/^$/p;/<got_loaded>:/,/^$/p'
+          readelf -SW gotcall | grep -E 'plt|got'
+          sha256sum gotcall
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gotcall-fixture
+          path: tests/live/fixtures/gotcall/gotcall
