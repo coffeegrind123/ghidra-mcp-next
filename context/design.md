@@ -512,8 +512,13 @@ cancel by database) never ran, so it stayed in `cancel._pending`, and
 reads never used the lane again. `cancel.discard` takes it out when its future is
 cancelled.
 
-Not fixed: on a loaded host a cold daemon start took more than the proxy's 15 s
-`_DAEMON_STARTUP_TIMEOUT`; the first proxy fails, the daemon still comes up.
+Daemon start: the daemon writes its state file as soon as its imports are done (before
+any JVM or catalog work). On a loaded host (load 7-11, venv on the 9p mount) that took
+22.8-24.5 s, all of it `import re_mcp.supervisor` (24-25 s alone; fastmcp 11 s of it),
+so the proxy's fixed 15 s failed every cold start while the daemon came up anyway. The
+proxy now waits while the spawned process lives, logs progress every 15 s, fails at
+once if it exits, and gives up only after 120 s (`_DAEMON_STARTUP_TIMEOUT`) for a
+daemon that is alive but never ready.
 
 ## Language upgrade on open
 

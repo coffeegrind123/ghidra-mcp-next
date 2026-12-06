@@ -331,6 +331,47 @@ class TestSpawnDaemon:
         ):
             _spawn_daemon(GhidraBackend)
 
+    @staticmethod
+    def _clock(monkeypatch):
+        """A virtual clock: time.sleep advances time.monotonic, nothing really waits."""
+        now = [0.0]
+        monkeypatch.setattr("time.monotonic", lambda: now[0])
+        monkeypatch.setattr("time.sleep", lambda s: now.__setitem__(0, now[0] + s))
+        return now
+
+    def test_slow_start_while_alive_is_awaited(self, monkeypatch):
+        # Measured 2026-12-06 on a loaded host: 22.8-24.5 s from spawn to state file,
+        # all of it importing re_mcp.supervisor from a venv on a slow mount.
+        now = self._clock(monkeypatch)
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+        state = {"pid": 42, "host": "127.0.0.1", "port": 5555, "token": "tok", "version": "v"}
+
+        with (
+            patch("re_mcp.proxy.resolve_log_file", return_value=None),
+            patch("subprocess.Popen", return_value=mock_proc),
+            patch(
+                "re_mcp.proxy.read_state",
+                side_effect=lambda *a, **k: state if now[0] >= 25 else None,
+            ),
+            patch("re_mcp.proxy.daemon_alive", return_value=True),
+        ):
+            assert _spawn_daemon(GhidraBackend) is state
+
+    def test_alive_but_never_ready_hits_the_cap(self, monkeypatch):
+        now = self._clock(monkeypatch)
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+
+        with (
+            patch("re_mcp.proxy.resolve_log_file", return_value=None),
+            patch("subprocess.Popen", return_value=mock_proc),
+            patch("re_mcp.proxy.read_state", return_value=None),
+            pytest.raises(RuntimeError, match="failed to start within 120 seconds"),
+        ):
+            _spawn_daemon(GhidraBackend)
+        assert 120 <= now[0] < 121
+
     def test_stderr_captured_to_log_file(self, tmp_path, monkeypatch):
         stderr_path = str(tmp_path / "daemon-spawn.stderr")
         mock_proc = MagicMock()

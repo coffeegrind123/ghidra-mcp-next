@@ -36,7 +36,12 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-_DAEMON_STARTUP_TIMEOUT = 15.0
+# The wait ends when the daemon dies or hangs, not when it is slow: it writes its
+# state file once its imports are done, which took 22.8-24.5 s on a loaded host with
+# the venv on a slow mount (2026-12-06), past the old fixed 15 s. While the process
+# lives, the wait goes on up to this cap; an exit fails at once.
+_DAEMON_STARTUP_TIMEOUT = 120.0
+_DAEMON_PROGRESS_INTERVAL = 15.0
 _DAEMON_POLL_INTERVAL = 0.1
 _DEFAULT_IDLE_TIMEOUT = 300
 
@@ -203,10 +208,15 @@ def _spawn_daemon(backend: type[Backend]) -> dict:
 
         proc = subprocess.Popen(cmd, **kwargs)
 
-    deadline = time.monotonic() + _DAEMON_STARTUP_TIMEOUT
+    start = time.monotonic()
+    deadline = start + _DAEMON_STARTUP_TIMEOUT
+    next_note = start + _DAEMON_PROGRESS_INTERVAL
     shim_exit_code: int | None = None
     while time.monotonic() < deadline:
         time.sleep(_DAEMON_POLL_INTERVAL)
+        if time.monotonic() >= next_note:
+            next_note += _DAEMON_PROGRESS_INTERVAL
+            log.info("Daemon still starting after %.0f s", time.monotonic() - start)
 
         state = read_state(state_dir_name)
         if state is not None and daemon_alive(state):
