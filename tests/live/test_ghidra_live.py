@@ -260,6 +260,7 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["callproto"] = await _call_prototype_cases(rec, db)
         out["xref_op"] = await _xref_operand_cases(rec, db)
         out["switch"] = await _switch_override_cases(rec)
+        out["bits"] = await _bitfield_cases(rec)
         out["padding"] = await _patch_padding_cases(
             rec, db, exclude={first["start"], second["start"], out["callproto"]["pick"]["caller"]}
         )
@@ -1070,6 +1071,28 @@ async def _call_prototype_cases(rec: Recorder, db: str) -> dict[str, Any]:
     out["cleared"] = await rec.tool("set_call_prototype", address=pick["call"], prototype="")
     out["listed_after"] = await rec.tool("list_call_prototypes", address=pick["caller"])
     out["not_call"] = await rec.tool("set_call_prototype", address=pick["caller"], prototype=five)
+    return out
+
+
+async def _bitfield_cases(rec: Recorder) -> dict[str, Any]:
+    """Bitfields placed into undefined bytes, beside each other, and a clash refused."""
+    out: dict[str, Any] = {}
+    await rec.tool("create_structure", name="bits_t", size=8)
+    await rec.tool(
+        "add_struct_member", struct_name="bits_t", member_name="head", member_type="uchar", offset=0
+    )
+
+    async def add(name: str, type_: str, **kw: Any) -> dict[str, Any]:
+        return await rec.tool(
+            "add_struct_member", struct_name="bits_t", member_name=name, member_type=type_, **kw
+        )
+
+    out["a"] = await add("a", "uint:4", offset=4, size=4)
+    out["b"] = await add("b", "unsigned int : 3", offset=4, size=4, bit_offset=4)
+    out["clash"] = await add("clash", "uint:3", offset=4, size=4, bit_offset=2)
+    out["float"] = await add("f", "float:3", offset=6)
+    out["appended"] = await add("tail", "uint:5")
+    out["struct"] = await rec.tool("get_structure", name="bits_t")
     return out
 
 
@@ -2484,3 +2507,26 @@ def test_switch_override_clears_and_refuses(run):
     assert sw["not_insn"]["is_error"] and "No instruction" in sw["not_insn"]["error"]
     restored = [c["target"] for c in sw["restored"]["cases"]]
     assert restored == sw["targets"], sw["restored"]
+
+
+def test_bitfields_share_a_unit_and_show_their_bits(run):
+    bits = run["bits"]
+    assert (bits["a"]["offset"], bits["a"]["bit_offset"], bits["a"]["bit_size"]) == (4, 0, 4)
+    assert (bits["b"]["offset"], bits["b"]["bit_offset"], bits["b"]["bit_size"]) == (4, 4, 3)
+    members = {m["name"]: m for m in bits["struct"]["members"]}
+    assert members["a"]["type"] == "uint:4" and members["a"]["bit_offset"] == 0
+    assert (members["b"]["offset"], members["b"]["bit_offset"], members["b"]["bit_size"]) == (
+        4,
+        4,
+        3,
+    )
+    assert members["head"]["bit_offset"] is None and members["head"]["bit_size"] is None
+    assert members["tail"]["bit_size"] == 5 and bits["appended"]["offset"] >= 8, members
+
+
+def test_bitfield_clash_is_refused_and_moves_nothing(run):
+    bits = run["bits"]
+    assert bits["clash"]["is_error"] and "would move" in bits["clash"]["error"], bits["clash"]
+    assert bits["float"]["is_error"], bits["float"]
+    members = {m["name"]: m for m in bits["struct"]["members"]}
+    assert "clash" not in members and members["a"]["offset"] == 4, members

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Annotated
 
 from fastmcp import FastMCP
@@ -41,6 +42,10 @@ class StructMember(BaseModel):
     type: str
     size: int
     comment: str = ""
+    bit_offset: int | None = Field(
+        default=None, description="Bitfields only: first bit, counted from bit 0 at offset."
+    )
+    bit_size: int | None = Field(default=None, description="Bitfields only: width in bits.")
 
 
 class StructDetailResult(BaseModel):
@@ -69,6 +74,10 @@ class AddStructMemberResult(BaseModel):
     grew_by: int = Field(
         default=0, description="Bytes added at the end to fit a member placed past it."
     )
+    bit_offset: int | None = Field(
+        default=None, description="Bitfields only: where it landed, first bit at offset."
+    )
+    bit_size: int | None = Field(default=None, description="Bitfields only: width in bits.")
 
 
 class RetypeStructMemberResult(BaseModel):
@@ -196,6 +205,7 @@ def register(mcp: FastMCP) -> None:
         members = []
         for i in range(dt.getNumComponents()):
             comp = dt.getComponent(i)
+            bits = comp.getDataType() if comp.isBitFieldComponent() else None
             members.append(
                 StructMember(
                     offset=comp.getOffset(),
@@ -203,6 +213,8 @@ def register(mcp: FastMCP) -> None:
                     type=str(comp.getDataType().getName()),
                     size=comp.getLength(),
                     comment=comp.getComment() or "",
+                    bit_offset=bits.getBitOffset() if bits else None,
+                    bit_size=bits.getBitSize() if bits else None,
                 )
             )
 
@@ -287,7 +299,8 @@ def register(mcp: FastMCP) -> None:
             Field(
                 description="Member type: a built-in C name (int, unsigned short, char, ...), "
                 "an existing type name or category path (/my.h/S), an array (char[16]) "
-                "or stdint name (uint32_t), with optional trailing '*' for pointers. "
+                "or stdint name (uint32_t), with optional trailing '*' for pointers; or a "
+                "bitfield, an integer or enum type and a width in bits ('uint:4'). "
                 "Example: 'char *'"
             ),
         ] = "byte",
@@ -301,7 +314,18 @@ def register(mcp: FastMCP) -> None:
         ] = -1,
         size: Annotated[
             int,
-            Field(description="Member size in bytes; 0 uses the type's own size. Example: 4"),
+            Field(
+                description="Member size in bytes; 0 uses the type's own size. For a "
+                "bitfield, the bytes of the unit its bits are counted in. Example: 4"
+            ),
+        ] = 0,
+        bit_offset: Annotated[
+            int,
+            Field(
+                description="Bitfields placed at an offset: the first bit, counted from "
+                "bit 0 of the unit at offset. Example: 4",
+                ge=0,
+            ),
         ] = 0,
     ) -> AddStructMemberResult:
         """Append a member to a struct/union, or place it at a byte offset over existing bytes.
@@ -309,13 +333,22 @@ def register(mcp: FastMCP) -> None:
         Use retype_struct_member or rename_struct_member to change an existing member.
         At an offset, a member starting there is replaced (named in replaced); one the
         new member would only partly overlap is refused. A structure grows to fit a
-        member placed past its end (grew_by). Returns struct_name, member_name, the
-        actual offset, type, status "added", replaced and grew_by.
+        member placed past its end (grew_by). A bitfield ('uint:4') goes into undefined
+        bytes or free bits beside other bitfields, at offset and bit_offset; appended,
+        it shares a unit with the previous bitfield only in a packed structure. Returns
+        struct_name, member_name, the actual offset, type, status "added", replaced,
+        grew_by, and bit_offset and bit_size for a bitfield.
         """
         from ghidra.program.model.data import Structure  # noqa: PLC0415
 
         dt = _resolve_struct(struct_name)
         program = session.program
+
+        bitfield = _split_bitfield(member_type)
+        if bitfield is not None:
+            return _add_bitfield(
+                dt, struct_name, member_name, member_type, bitfield, offset, size, bit_offset
+            )
 
         member_dt = _parse_data_type(member_type)
         replaced: list[str] = []
@@ -625,6 +658,77 @@ def register(mcp: FastMCP) -> None:
             old_member_count=old_member_count,
             replaced_uses=replaced,
         )
+
+
+_BITFIELD = re.compile(r"(.*\S)\s*:\s*([0-9]+)")
+
+
+def _split_bitfield(type_str: str) -> tuple[str, int] | None:
+    """("uint", 4) for "uint:4"; None for a type that is not a bitfield ("ns::T")."""
+    m = _BITFIELD.fullmatch(type_str.strip())
+    if m is None or m.group(1).endswith(":"):
+        return None
+    return m.group(1), int(m.group(2))
+
+
+def _add_bitfield(dt, struct_name, member_name, member_type, bitfield, offset, size, bit_offset):
+    """add_struct_member for "base:bits", measured on 12.2 (design.md "Bitfields").
+
+    insertBitFieldAt places exactly into undefined bytes or free bits of another
+    bitfield's unit, but where the bits clash it inserts and pushes every later
+    member down. So the layout is compared before and after, and a move is refused.
+    """
+    from ghidra.program.model.data import Structure  # noqa: PLC0415
+
+    program = session.program
+    base_name, bits = bitfield
+    base = _parse_data_type(base_name)
+    width = size or base.getLength()
+    before = _layout(dt)
+    old_length = dt.getLength()
+
+    tx_id = program.startTransaction("Add bitfield")
+    try:
+        if offset < 0 or not isinstance(dt, Structure):
+            comp = dt.addBitField(base, bits, member_name, None)
+        else:
+            comp = dt.insertBitFieldAt(offset, width, bit_offset, base, bits, member_name, None)
+        moved = before - _layout(dt)
+        if moved:
+            names = ", ".join(sorted({name for name, _, _ in moved}))
+            raise GhidraError(
+                f"{member_name}'s bits overlap a member at offset {offset}; Ghidra would "
+                f"move {names} down to make room. Place it in undefined bytes or free bits "
+                "(get_structure shows bit_offset and bit_size).",
+                error_type="InvalidArguments",
+            )
+        program.endTransaction(tx_id, True)
+    except GhidraError:
+        program.endTransaction(tx_id, False)
+        raise
+    except Exception as e:
+        program.endTransaction(tx_id, False)
+        raise GhidraError(f"Failed to add bitfield: {e}", error_type="AddMemberFailed") from e
+
+    placed = comp.getDataType()
+    return AddStructMemberResult(
+        struct_name=struct_name,
+        member_name=member_name,
+        offset=comp.getOffset(),
+        type=member_type,
+        status="added",
+        grew_by=max(0, dt.getLength() - old_length) if isinstance(dt, Structure) else 0,
+        bit_offset=placed.getBitOffset(),
+        bit_size=placed.getBitSize(),
+    )
+
+
+def _layout(dt) -> Counter:
+    """Every defined member as (name, offset, type): an insert must leave these alone."""
+    return Counter(
+        (str(c.getFieldName()), c.getOffset(), str(c.getDataType().getName()))
+        for c in dt.getDefinedComponents()
+    )
 
 
 def _defined_in(dt, offset: int, length: int) -> list[str]:

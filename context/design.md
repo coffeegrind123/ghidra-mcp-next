@@ -660,6 +660,29 @@ after, 5 before. Clearing (`targets=[]`) deletes the references, the `switch` an
 `case_` labels and the namespace once empty; a `format_` label is kept, and on 12.1+
 an override keeps the format it had.
 
+## Bitfields (add_struct_member "base:bits")
+
+Measured on 12.2 (2026-12-06, an `execute` probe on `peapp.exe`, uint members):
+
+| Call | Result |
+|---|---|
+| `addBitField` x2 on a non-packed structure | each bitfield in its own byte (offsets 1, 2), bit 0 |
+| the same on a packed structure | both in one unit at offset 4, bits 0 and 4 |
+| `addBitField` on a union | offset 0 |
+| `insertBitFieldAt` into undefined bytes | placed exactly, nothing moves |
+| `insertBitFieldAt` into free bits of another bitfield's unit | shares the byte (bits 0-3 and 4-6) |
+| `insertBitFieldAt` where the bits clash | inserted, every later member pushed down (8 -> 12 bytes) |
+| a defined non-bitfield member at the offset | inserted before it, it moves down |
+| base `float`, or 12 bits in a 1-byte unit | `InvalidDataTypeException` / `IllegalArgumentException` |
+
+A component's `getOffset()` is the first byte its bits use (length 1 for 4 bits), not
+the unit's offset given to `insertBitFieldAt`; `BitFieldDataType.getBitOffset()` is
+counted from there. add_struct_member keeps its "nothing else moves" rule for
+bitfields by comparing every defined member's (name, offset, type) before and after,
+and rolling back with a refusal naming what would move: that holds for either byte
+order without modelling Ghidra's bit numbering. get_structure reports `bit_offset`
+and `bit_size` for bitfield members (null otherwise).
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a
