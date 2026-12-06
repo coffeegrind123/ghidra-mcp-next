@@ -489,9 +489,19 @@ MAYBE (measurement named):
   bethington property-map SKIP): two-session cold-start task, with and without a store.
 - `change_impact` with an explicit unknown class (C64 `src/cost/impact.ts`): on 5 real
   edits, anything a batch of `get_call_graph` + `get_xrefs_to` misses.
-- Ghidra API and recipe search for `execute` (mecha, wellingtonlee): share of execute
-  errors that are wrong Java attribute names.
-- Persistent `execute` variables per session (mecha): repeated lookups across calls.
+- Ghidra API and recipe search for `execute` (mecha, wellingtonlee): DROPPED
+  2026-12-07. 161 unique execute calls in 8 real sessions: 8 errors (5.0%), 2 of them
+  wrong Java attribute names (1.2% of calls). On 12.2 the did-you-mean hint (d253893)
+  fixes one (`getFunctionAfter` -> `getFunctions`); the other is an API 12.x removed
+  (`DefinedDataIterator.definedStrings`), 1 call in 161. The other errors: 2 empty
+  lookups, 1 struct fit, 1 exporter NPE, 1 JPype array type, and 1 `toAddr` overflow
+  above 2**31, which was our bug (fixed: `toAddr` takes the long overload).
+- Persistent `execute` variables per session (mecha): DROPPED 2026-12-07. Same 161
+  calls, 1802 script lines: 151 lines (8.4%) repeat a setup line from an earlier call
+  of the session, nearly all one-line manager getters (`fm = ...getFunctionManager()`
+  60 times, listing, symbol table, data type manager). 4 calls rebuilt a
+  DecompInterface; `decompile()` already covers that. Nothing costly is recomputed,
+  and kept Java objects would go stale across undo.
 - Offline API-hash resolution over export names (MartijnvanPraag, via online HashDB):
   agent calls and success with `execute` alone on an API-hashing sample.
 - Entropy map per block (MartijnvanPraag, wellingtonlee): packed payload located faster
