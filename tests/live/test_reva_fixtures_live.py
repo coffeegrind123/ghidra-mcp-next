@@ -11,7 +11,8 @@ calls transform(11), then printf("%d\\n", r). test_cpp_x86_64
 tables adjacent in __const, and dispatch() calling legs and speak through an
 Animal pointer. Mach-O x86_64, Apache-2.0, from
 cyberkaida/reverse-engineering-assistant. get_call_arguments also runs on
-../pelink/peapp.exe, whose pe_add(2, 3) calls through the IAT.
+../pelink/peapp.exe, whose pe_add(2, 3) calls through the IAT, and on
+../gotcall/gotcall, which calls getenv and strtol through GOT slots with no PLT.
 """
 
 from __future__ import annotations
@@ -116,6 +117,12 @@ async def _scenario(work: Path) -> dict[str, Any]:
         shutil.copy(FIXTURES.parent / "pelink" / pe.name, pe)
         await _open(rec, pe)
         out["args_pe"] = await rec.tool("get_call_arguments", function="pe_add")
+        # ELF with no PLT: call [slot], and mov rax,[slot] ... call rax.
+        got = work / "gotcall"
+        shutil.copy(FIXTURES.parent / "gotcall" / got.name, got)
+        await _open(rec, got)
+        out["args_got_direct"] = await rec.tool("get_call_arguments", function="getenv")
+        out["args_got_loaded"] = await rec.tool("get_call_arguments", function="strtol")
         return out
 
 
@@ -245,3 +252,17 @@ def test_call_arguments_through_iat_slot(run):
     site = _site(run["args_pe"])
     assert site["via"] == "pointer", site
     assert [(a["kind"], a["value"]) for a in site["args"]] == [("constant", 2), ("constant", 3)]
+
+
+def test_call_arguments_call_reads_the_got_slot(run):
+    site = _site(run["args_got_direct"])
+    assert (site["caller"], site["via"]) == ("got_direct", "pointer"), site
+    assert [(a["kind"], a["string"]) for a in site["args"]] == [("string", "GOTCALL_HOME")]
+
+
+def test_call_arguments_slot_loaded_then_called_is_one_site(run):
+    # mov rax,[slot] at got_loaded+4, call rax at +0x19: one call, listed once.
+    site = _site(run["args_got_loaded"])
+    assert (site["caller"], site["via"]) == ("got_loaded", "pointer"), site
+    kinds = [(a["kind"], a.get("string") or a["value"]) for a in site["args"]]
+    assert kinds == [("string", "2a"), ("constant", 0), ("constant", 16)], site

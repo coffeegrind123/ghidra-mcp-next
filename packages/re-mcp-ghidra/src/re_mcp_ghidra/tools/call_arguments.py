@@ -196,6 +196,40 @@ def _argument(index: int, vn, param: str | None, text: str | None) -> CallArgume
     )
 
 
+READ_TO_CALL_MAX = 64  # instructions scanned from a slot read to the call it feeds
+
+
+def _one_site_per_call(program, sites: list) -> list:
+    """Drop a slot read whose call is a site of its own; that call goes via pointer.
+
+    mov rax,[slot]; ...; call rax: analysis often puts its own reference to the
+    function on the call (measured on tests/live/fixtures/gotcall), so the read and
+    the call would list one call twice.
+    """
+    listing = program.getListing()
+    fm = program.getFunctionManager()
+    at = {str(ref.getFromAddress()): i for i, (ref, _) in enumerate(sites)}
+    via = [v for _, v in sites]
+    drop: set[int] = set()
+    for i, (ref, v) in enumerate(sites):
+        src = ref.getFromAddress()
+        insn = listing.getInstructionAt(src)
+        func = fm.getFunctionContaining(src)
+        if v != "pointer" or insn is None or func is None or insn.getFlowType().isCall():
+            continue
+        for _ in range(READ_TO_CALL_MAX):
+            insn = insn.getNext()
+            if insn is None or not func.getBody().contains(insn.getAddress()):
+                break
+            if insn.getFlowType().isCall():
+                j = at.get(str(insn.getAddress()))
+                if j is not None:
+                    drop.add(i)
+                    via[j] = "pointer"
+                break
+    return [(ref, via[i]) for i, (ref, _) in enumerate(sites) if i not in drop]
+
+
 class _Decompiled:
     """One caller's decompile: its matching call ops and their C text."""
 
@@ -292,6 +326,7 @@ def register(mcp: FastMCP) -> None:
         sites, slots = use_sites(program, targets, {str(a) for a in stubs})
         keys = {str(a) for a, _ in targets} | slots
         sites.sort(key=lambda s: _order(s[0].getFromAddress()))
+        sites = _one_site_per_call(program, sites)
         page = paginate(sites, offset, limit)
 
         params = [str(p.getName()) for p in func.getParameters()]

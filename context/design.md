@@ -636,6 +636,8 @@ Measured on 12.2 (2026-12-06, `context/measure/probes/probe_callargs.py`):
 | PE IAT (`peapp.exe`, pe_add) | `CALL (ram, <IAT slot>)`: the slot, not the import | `(const, 2)`, `(const, 3)` |
 | Mach-O stub (`test_dataflow`, printf) | `CALL (ram, <stub entry>)` | string constant; `r` is a variable |
 | The stub itself | `CALLIND CAST((ram, <slot>))` | skipped: references from a stub are its own jump |
+| ELF, no PLT (`gotcall`, getenv) | `call [slot]`: `CALL (ram, <slot>)`, site = the call | string |
+| ELF, no PLT (`gotcall`, strtol) | `mov rax,[slot]` ... `call rax`; analysis also puts a reference to strtol's stub on the call | string, 0, 16 |
 
 An import's function has `getFunctionThunkAddresses(True)` = every stub (the ELF
 `EXTERNAL` block's and the PLT entry). Sites are `imports_exports.use_sites`, the
@@ -644,6 +646,8 @@ code readers of a non-executable slot holding them. A call matches when its targ
 read through COPY/CAST, is one of those addresses or slots, or a LOAD of a slot. The
 site is the call op at the reference's address; for a slot read (`mov rax,[slot]`)
 the call can come later, so the first unclaimed matching call after it is taken.
+When that later call is a site of its own (the analysis reference above), the read is
+dropped before paging and the call is reported via pointer: one call, one site.
 Pages are cut before decompiling, so a page costs one decompile per distinct caller
 (cached per revision). A constant or `PTRSUB(0, c)` is a value; a value at defined
 string data, or a quoted C text with a symbol there, is a string; at another symbol,
