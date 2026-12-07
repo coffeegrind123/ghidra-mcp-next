@@ -934,6 +934,47 @@ control that exports `Java_*` instead.
   After the fixes: 120 decompiles across the three largest libraries, 0 failures,
   0 warnings, and 47 already show `(*env)->` calls.
 
+## Function ID and a BSim corpus (apply_function_id; corpus SKIPPED)
+
+Measured 2026-12-07 (12.2). Debian amd64 libsqlite3-0 3.34.1-3, 3.40.1-2+deb12u2,
+3.46.1-7+deb13u2 and 3.54.1-2 with their `-dbgsym` packages. Corpus builds carry every
+dbgsym FUNC name; the target, 3.46.1, stays as shipped. Scored: target functions
+analysis left unnamed, at least 10 instructions, truth name unique in the target and
+present in a corpus build (678 for 3.40 alone, 764 for 3.34 + 3.40 + 3.54). Harness:
+`context/measure/bsimcorpus/` (local only).
+
+| Method | Corpus | Correct | Wrong | Recall | Seconds |
+|---|---|---|---|---|---|
+| FID, user .fidb from the named builds (analyzer thresholds 14.6 / 30) | 3.40 | 166 | 0 | 0.245 | build 10, apply 5 |
+| FID, same | 3 versions | 191 | 2 | 0.250 | build 23, apply 3 |
+| BSim H2 (`medium_nosize`), rank-1 nearest, similarity >= 0.7 | 3.40 | 533 | 2 | 0.786 | insert 22, target signatures 23, query 0.8 |
+| BSim H2, same | 3 versions | 657 | 11 | 0.860 | insert 69, signatures 23, query 1.9 |
+| `match_functions(algorithm="bsim")` from the named build | 3.40 | 654 | 3 | 0.968 (of 676) | 40 |
+| `match_functions(bsim)` from 3.40, then 3.54, then 3.34, first name wins | 3 versions | 756 | 3 | 0.990 | 40 + 39 + 32 |
+
+- Pairwise BSim, which the server already has, names more than a corpus query of the
+  same builds and with fewer wrong names: it seeds from exact matches and follows
+  the call graph, where a corpus query only ranks each function's own vector. A
+  corpus is faster per target only after it is built (25 s against about 40 s per
+  source build), so it pays when many targets share a corpus. The transcript survey
+  (repo-survey.md, findings store) found no program carried across sessions, so the
+  corpus is SKIPPED. Reopen it if analysis of unknown statically linked libraries,
+  across many targets, becomes a real workload.
+- `apply_function_id` was broken on every version: on 12.2 the
+  `openFidQueryService(Language, boolean)` overload is gone (now `FidProgramID`), so
+  the call failed as NotAvailable; on 12.0.3 it ran `FidService.processProgram`,
+  which only searches, and renamed nothing. It now applies the way FidAnalyzer does
+  (`ApplyFidEntriesCommand`, the service's default thresholds; 6 arguments on 12.1+,
+  5 on 12.0) and returns `functions_named`. Live test: `test_function_id_live.py`.
+- Ghidra's MSVC databases pass `canProcess` for any x86-64 program, gcc builds too,
+  so the "no database" refusal only fires for other processors.
+- A FID file attached while empty is never offered for any language: build it,
+  then `removeUserFile` and `addUserFidFile` again (the first apply after building in
+  the same JVM returned false).
+- `createNewLibraryFromPrograms` takes a `FidFilter` on 12.1+ (null gives an NPE)
+  and a `LanguageID` on 12.0. It skips default-named functions (3.40: 1,913 of 3,370
+  added).
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a

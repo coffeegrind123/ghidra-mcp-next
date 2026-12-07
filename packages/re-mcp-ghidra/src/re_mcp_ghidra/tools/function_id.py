@@ -22,6 +22,7 @@ class ApplyFunctionIdResult(BaseModel):
 
     status: str = Field(description="Status message.")
     fid_name: str = Field(description="Function ID database name (empty for all).")
+    functions_named: int = Field(description="Functions whose name Function ID changed.")
 
 
 class DataTypeArchiveInfo(BaseModel):
@@ -46,18 +47,25 @@ def register(mcp: FastMCP) -> None:
             str,
             Field(
                 description="FID database label echoed back in the result. It does not "
-                "select a database: every FID database installed for the program's "
+                "select a database: every active FID database for the program's "
                 "language is used. Example: 'vs2019_x64'"
             ),
         ] = "",
     ) -> ApplyFunctionIdResult:
-        """Match functions against Ghidra Function ID (FID) databases to name library code.
+        """Name library functions from Ghidra Function ID (FID) databases, as its analyzer does.
 
-        Names known library functions by hash. Fails with NotAvailable when the
-        FID plugin or a FID database for the program's language is missing. Returns
-        status "applied" and fid_name; it does not report how many functions matched.
+        Hashes every function, looks the hashes up in the active FID databases for
+        the program's processor, and renames the matches with Ghidra's own
+        thresholds; a match with several candidate names gets labels and a bookmark
+        instead. Ghidra ships MSVC databases only. They are still used on any x86
+        program, where they name little or nothing (0 on a gcc /bin/true), so
+        ELF/gcc code needs a user database (FidFileManager.addUserFidFile, through
+        execute). Fails with NotAvailable when no database covers the processor.
+        Returns status "applied", fid_name and how many functions it renamed.
         """
+        program = session.program
         try:
+            from ghidra.feature.fid.cmd import ApplyFidEntriesCommand  # noqa: PLC0415
             from ghidra.feature.fid.service import FidService  # noqa: PLC0415
         except ImportError:
             raise GhidraError(
@@ -65,43 +73,54 @@ def register(mcp: FastMCP) -> None:
                 error_type="NotAvailable",
             ) from None
 
+        fid_svc = FidService()
+        # 12.1 keyed FID by FidProgramID (language plus compiler); 12.0 by Language.
         try:
-            program = session.program
-            fid_svc = FidService()
-            language = program.getLanguage()
+            from ghidra.feature.fid.db import FidProgramID  # noqa: PLC0415
 
-            query_svc = fid_svc.openFidQueryService(language, False)
-            if query_svc is None:
-                raise GhidraError(
-                    "No Function ID databases are available for this architecture. "
-                    "FID databases must be installed in Ghidra's FID directory.",
-                    error_type="NotAvailable",
-                )
+            usable = fid_svc.canProcess(FidProgramID(program, False))
+        except ImportError:
+            usable = fid_svc.canProcess(program.getLanguage())
+        if not usable:
+            raise GhidraError(
+                f"No active Function ID database covers {program.getLanguageID()} / "
+                f"{program.getCompilerSpec().getCompilerSpecID()}. Ghidra ships MSVC "
+                "databases only; attach your own with FidFileManager.addUserFidFile.",
+                error_type="NotAvailable",
+            )
 
-            tx_id = program.startTransaction("Apply Function ID")
-            try:
-                fid_svc.processProgram(program, query_svc, 10.0, job_monitor())
-                program.endTransaction(tx_id, True)
-            except Exception as e:
-                program.endTransaction(tx_id, False)
+        threshold = fid_svc.getDefaultScoreThreshold()
+        multi = fid_svc.getDefaultMultiNameThreshold()
+        everything = program.getMemory()
+        try:
+            cmd = ApplyFidEntriesCommand(everything, threshold, multi, False, True, False)
+        except TypeError:
+            cmd = ApplyFidEntriesCommand(everything, threshold, multi, False, True)
+
+        fm = program.getFunctionManager()
+        before = {f.getEntryPoint(): f.getName() for f in fm.getFunctions(True)}
+        tx_id = program.startTransaction("Apply Function ID")
+        ok = False
+        try:
+            ok = cmd.applyTo(program, job_monitor())
+            if not ok:
                 raise GhidraError(
-                    f"Function ID analysis failed: {e}",
+                    f"Function ID analysis failed: {cmd.getStatusMsg() or 'no reason given'}",
                     error_type="AnalysisFailed",
-                ) from e
-            finally:
-                query_svc.close()
+                )
         except GhidraError:
             raise
         except Exception as e:
             raise GhidraError(
-                f"Function ID service unavailable: {e}",
-                error_type="NotAvailable",
+                f"Function ID analysis failed: {e}", error_type="AnalysisFailed"
             ) from e
+        finally:
+            program.endTransaction(tx_id, ok)
 
-        return ApplyFunctionIdResult(
-            status="applied",
-            fid_name=fid_name,
+        renamed = sum(
+            1 for f in fm.getFunctions(True) if before.get(f.getEntryPoint()) != f.getName()
         )
+        return ApplyFunctionIdResult(status="applied", fid_name=fid_name, functions_named=renamed)
 
     @mcp.tool(annotations=ANNO_READ_ONLY, tags={"signatures"})
     @session.require_open

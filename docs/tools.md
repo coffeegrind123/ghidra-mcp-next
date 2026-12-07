@@ -309,7 +309,7 @@ signature and documentation.
 
 | Tool | Listed | What it does |
 |---|---|---|
-| `apply_function_id` |  | Match functions against Ghidra Function ID (FID) databases to name library code. |
+| `apply_function_id` |  | Name library functions from Ghidra Function ID (FID) databases, as its analyzer does. |
 | `apply_function_signatures` |  | Apply function signatures from a type archive to functions with the same name. |
 | `list_data_type_archives` |  | List data type archives (.gdt) available in the program's type manager. |
 

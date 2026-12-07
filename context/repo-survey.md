@@ -480,8 +480,13 @@ PORT (reimplemented from Ghidra's API; GPL sources are ideas only):
    (13.2x); a loop of JPype calls 0.109 s vs 0.083 s (1.3x).
 
 MAYBE (measurement named):
-- BSim database corpus queries (DaCodeChick, mecha `api/bsim.py`): naming rate and speed
-  against FID on a stripped library with an H2 corpus built from debug builds.
+- BSim database corpus queries (DaCodeChick, mecha `api/bsim.py`): SKIPPED 2026-12-07
+  on measurement (design.md "Function ID and a BSim corpus"). Debian libsqlite3 3.46.1
+  stripped, 764 internal functions: a 3-version H2 corpus named 657 (11 wrong), a
+  user FID database 191 (2 wrong), our pairwise `match_functions(bsim)` from the same
+  builds 756 (3 wrong). A corpus only wins per target once built, and no program was
+  carried across sessions. Found while measuring: `apply_function_id` never applied
+  anything (12.2: removed overload, 12.0: search only); fixed, with a live test.
 - Similar functions within one program (kawaiidra `find_similar_functions`; ours
   refuses same-database matching, `matching.py:358`): precision@10 of BSim/fuzzy
   features against a histogram scorer and size alone.
