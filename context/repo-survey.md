@@ -486,9 +486,40 @@ MAYBE (measurement named):
   refuses same-database matching, `matching.py:358`): precision@10 of BSim/fuzzy
   features against a histogram scorer and size alone.
 - Persistent typed findings, claims and open questions (C64 knowledge graph; reopens the
-  bethington property-map SKIP): two-session cold-start task, with and without a store.
-- `change_impact` with an explicit unknown class (C64 `src/cost/impact.ts`): on 5 real
-  edits, anything a batch of `get_call_graph` + `get_xrefs_to` misses.
+  bethington property-map SKIP): SKIPPED 2026-12-07 on usage. Every local transcript
+  (633 ghidra MCP calls, subagents included): 15 programs opened. Only one (`/bin/ls`)
+  was opened in more than one session, and both sessions were this project's own
+  development runs, not an analysis carried on. No real RE session resumed another's
+  program, so the cold-start case a store serves never occurred. What a session learns
+  already persists in the program: names, prototypes, comments, bookmarks.
+  Reopen when transcripts show multi-session work on one program; measure then with
+  the two-session task.
+- `change_impact` with an explicit unknown class (C64 `src/cost/impact.ts`): SKIPPED
+  2026-12-07. libsqlite3 (12.2, 4178 functions): six edits, each run with every
+  function decompiled before and after (parallel decompiler, about 20 s a pass).
+  "Affected" means the function's C changed. The predictions were `get_xrefs_to` on the
+  edited address (and its GOT slot), `get_call_graph` callers at depths 1 and 2, and
+  `find_data_type_uses`. Hits per edit, after removing the run-to-run noise below:
+  - prototype of a varint reader with 23 callers: 19/20. The miss is the edited
+    function itself; 4 callers predicted but unchanged.
+  - `sqlite3_free` prototype: 306/306, 48 predicted but unchanged. 23 more functions
+    read its GOT slot (passing it as a destructor), and 14 of those did not change.
+  - rename of a method-table function with no direct calls: 8/9. The miss is itself;
+    the call graph names none.
+  - rename of a global (direct and GOT readers): 21/21.
+  - `noreturn` on a function with 16 callers: 16/16.
+  - rename of a struct field applied to 12 API functions: 6/6 from
+    `find_data_type_uses(field=...)`. Without the field it names 42; xrefs name none.
+
+  Depth-2 callers added only false positives in every case. C64's unknown class
+  (indirect jumps, computed calls: 431 here) is real, but no annotation edit changed
+  the output of a function that reaches the target only indirectly, so the class has
+  nothing to report for the edits this server makes. It matters for byte patches
+  judged by runtime behaviour, which no measured session has made.
+  Noise: two auto-analyses of the same binary (separate runs) differ in the same 25
+  functions every time (switch labels, `code_r0x` vs `LAB_` targets, one parameter
+  type); a no-op run inside one analysis changes 0. Removed by a control edit.
+  Harness: `context/measure/impact/`.
 - Ghidra API and recipe search for `execute` (mecha, wellingtonlee): DROPPED
   2026-12-07. 161 unique execute calls in 8 real sessions: 8 errors (5.0%), 2 of them
   wrong Java attribute names (1.2% of calls). On 12.2 the did-you-mean hint (d253893)
