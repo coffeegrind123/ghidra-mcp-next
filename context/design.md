@@ -798,6 +798,52 @@ Measured 2026-12-07 (flare-capa 10.0.0, capa-rules v10.0.0, 12.2 / JDK 25, libsq
   `rules_path` parameter or `GHIDRA_MCP_CAPA_RULES`, refused with the release URL when
   neither is set.
 
+## Crypto constants (find_crypto_constants)
+
+Measured 2026-12-07 (12.2 / JDK 25). Debian 13 libraries, stripped, with their dbgsym
+packages as truth: libcrypto 3.5.10 (6.5 MB), libmbedcrypto 3.6.6, zlib 1.3.1.
+
+- Tables come from their definitions (`re_mcp_ghidra.crypto_tables`), not from an
+  implementation or a signature list. `self_check()` pins each one to its standard's
+  first values. 82 variants: byte orders, 64-bit values as 32-bit halves, and AES
+  T-tables in all four rotations.
+- Real layouts defeat contiguous matching. OpenSSL's perlasm repeats every 16-byte row
+  of K256/K512 for AVX2, and stores each AES T-table word twice (`.long w,w`). A
+  contiguous match found only 16-32 bytes of K256 and none of Te/Td. So every 16-byte
+  window of every variant is indexed and looked up at each byte position. Hits of one
+  variant within 2x its length of each other form one copy. A copy is reported when it
+  covers min(length, 64) distinct table bytes. Word-doubled T-tables are their own
+  variants, because their windows never occur in the plain table.
+- That threshold is what rejects the near misses seen: SHA-1's first 16 bytes
+  (`0123456789abcdeffedcba9876543210`) also open mbedtls's camellia test vectors (3
+  places), and the u32 run 1, 2, 3, 4 opens zlib's `base_dist` and arrays in
+  libcrypto.
+- Recall against the dbgsym symbols, for algorithms the set covers: every table in the
+  file was found. libcrypto 20 copies: AES Te/Td/S-box/inverse/rcon, two K256,
+  K512, Blowfish P and 4 S-boxes, SHA-224/256/384/512 initial values, Camellia Sigma,
+  ChaCha, Keccak `iotas`. mbedtls 8 copies; zlib 3: `crc_table` and inflate's
+  `lbase`/`dbase`. 0 copies outside a real table.
+- Not in the file, so out of reach: mbedtls `FT0-3`/`RT0-3`/`FSb`/`RSb` are in
+  `.bss`, built at run time (no `MBEDTLS_AES_ROM_TABLES`). Not covered: DES SP tables,
+  SM4, CAST, Camellia S-boxes, ARIA S2, zlib's braid CRC tables. Each is
+  implementation-shaped rather than a standard's table, and capa covers DES from code.
+- Against capa (rules v10.0.0, through `find_capabilities`):
+  - mbedtls: capa matched AES (AES-NI, table building), DES, RC4 and HMAC, and none of
+    SHA-256, SHA-512, ChaCha, Camellia or ARIA. This tool finds those tables, and their
+    readers are the right functions (`mbedtls_internal_sha256_process`,
+    `mbedtls_chacha20_setkey`, `mbedtls_camellia_setkey_enc`, `mbedtls_aria_*`).
+  - libcrypto: capa took 258 s for 16,570 functions and missed SHA-512, Keccak and
+    Camellia.
+
+  The two complement each other: tables here, code shapes there.
+- Speed: the window loop is Python, about 1 s per 6.5 MB (libcrypto: 1.6 s in the tool,
+  references included). Blocks are read in 64 MiB chunks with 16 KiB of overlap; a
+  table at a chunk boundary is found whole by the first chunk, and the tail the next
+  chunk finds is dropped as an overlapping smaller match. `cancel.check` runs every
+  1 Mi positions.
+- Read-only and stateless (the table index is a process-wide `functools.cache`), so it
+  may run on the read lane.
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a

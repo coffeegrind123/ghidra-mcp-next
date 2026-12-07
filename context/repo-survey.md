@@ -538,7 +538,13 @@ MAYBE (measurement named):
 - Entropy map per block (MartijnvanPraag, wellingtonlee): packed payload located faster
   than `list_memory_blocks` + `read_bytes`?
 - Crypto byte tables in data, folded into the ReVa `list_common_constants` MAYBE
-  (kawaiidra, revula): recall and false positives on libcrypto, mbedtls, zlib.
+  (kawaiidra, revula): PORTED 2026-12-07 as `find_crypto_constants`. Tables are computed
+  from their standards, and matching is by 16-byte windows, so tables with doubled rows
+  or words are still found. Debian 13 libcrypto, libmbedcrypto and zlib, checked
+  against their dbgsym symbols: every covered table present in the file was found
+  (20 / 8 / 3 copies), and no match fell outside a real table. capa missed SHA-256,
+  SHA-512, ChaCha, Camellia and ARIA in mbedtls, and SHA-512, Keccak and Camellia in
+  libcrypto (design.md "Crypto constants"). Fixture: `tests/live/fixtures/cryptotab`.
 - JNI RegisterNatives array resolution (kawaiidra's idea; their code does not do it):
   natives found against `list_exports` on 3-5 Android `.so`.
 - Raw-firmware base-address search before import (revula idea, rbasefind-style): rank-1

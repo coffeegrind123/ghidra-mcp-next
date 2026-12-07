@@ -85,3 +85,20 @@ jobs:
         with:
           name: gotcall-fixture
           path: tests/live/fixtures/gotcall/gotcall
+
+  cryptotab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build an ELF holding crypto constant tables
+        working-directory: tests/live/fixtures/cryptotab
+        run: |
+          set -eux
+          gcc -O1 -fPIE -pie -Wl,--build-id=none -o cryptotab cryptotab.c
+          ./cryptotab
+          nm cryptotab | grep -E 'aes_sbox|sha256_k|crc32_table|aes_td0_doubled|chacha_const|not_sha1|use_'
+          sha256sum cryptotab
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cryptotab-fixture
+          path: tests/live/fixtures/cryptotab/cryptotab

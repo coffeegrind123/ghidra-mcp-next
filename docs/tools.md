@@ -14,6 +14,7 @@ signature and documentation.
 | `configure_analyzer` |  | Turn an analyzer on or off and change its settings. |
 | `find_capabilities` |  | Run capa's rules on the open program: what each function does (ATT&CK, MBC). |
 | `find_code_gaps` |  | Find executable bytes that belong to no function (missed code). |
+| `find_crypto_constants` |  | Find crypto and compression constant tables in initialized memory. |
 | `find_decompiled_calls` |  | Find function call sites in the decompiled output. |
 | `find_function_candidates` |  | Find referenced code that is not inside any function (likely missed functions). |
 | `find_register_value` |  | Compute a register's constant value just before an instruction executes. |
