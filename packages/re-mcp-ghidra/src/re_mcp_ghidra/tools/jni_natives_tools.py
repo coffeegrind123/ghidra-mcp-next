@@ -136,7 +136,55 @@ def _descriptors(mem: _Memory) -> dict[int, str]:
     return out
 
 
-def _scan(program) -> tuple[list[Table], _Memory]:
+def _arm_pc_relative(program, wanted: set[int]) -> dict[int, list[int]]:
+    """ARM32 PIC addresses Ghidra left without a reference: value -> instructions.
+
+    Position-independent ARM code builds an address as `ldr Rd, [literal]` then
+    `add Rd, pc`, so Rd = literal + pc (the add's address + 4 in Thumb, + 8 in ARM).
+    Ghidra resolves that for a value passed to a direct call, but not for one that
+    goes only to an indirect call, which is how JNI code calls
+    (*env)->RegisterNatives; the fixture's Thumb build had no reference to either
+    of its arrays. Only values in *wanted* are kept.
+    """
+    lang = program.getLanguage()
+    if "ARM" not in str(lang.getProcessor()) or int(program.getDefaultPointerSize()) != 4:
+        return {}
+    tmode = program.getRegister("TMode")
+    context = program.getProgramContext()
+    memory = program.getMemory()
+    listing = program.getListing()
+    out: dict[int, list[int]] = {}
+    for insn in listing.getInstructions(True):
+        if not str(insn.getMnemonicString()).lower().startswith("add"):
+            continue
+        ops = [o for i in range(insn.getNumOperands()) for o in insn.getOpObjects(i)]
+        names = [str(o).lower() for o in ops]
+        if "pc" not in names or len(names) != 2:
+            continue
+        dest = ops[0]
+        at = insn.getAddress()
+        # getValue returns a java.math.BigInteger (or null), never equal to a Python 1.
+        mode = context.getValue(tmode, at, False) if tmode is not None else None
+        thumb = mode is not None and int(mode.intValue()) == 1
+        prev = insn.getPrevious()
+        for _ in range(8):
+            if prev is None:
+                break
+            if (
+                str(prev.getMnemonicString()).lower().startswith("ldr")
+                and prev.getRegister(0) == dest
+            ):
+                for ref in prev.getReferencesFrom():
+                    literal = memory.getInt(ref.getToAddress()) & 0xFFFFFFFF
+                    value = (literal + int(at.getOffset()) + (4 if thumb else 8)) & 0xFFFFFFFF
+                    if value in wanted:
+                        out.setdefault(value, []).append(int(at.getOffset()))
+                break
+            prev = prev.getPrevious()
+    return out
+
+
+def _scan(program) -> tuple[list[Table], _Memory, dict[int, list[int]]]:
     mem = _Memory(program)
     descs = _descriptors(mem)
     listing = program.getListing()
@@ -176,12 +224,30 @@ def _scan(program) -> tuple[list[Table], _Memory]:
                 continue
             entries.append(Entry(base + (i - 1) * size, name, sig, target))
 
+    # Only references from code count: an array start can also be referenced from
+    # data (the Thumb fixture's was), which says nothing about who registers it.
     rm = program.getReferenceManager()
-    referenced = {e.address for e in entries if rm.hasReferencesTo(space.getAddress(e.address))}
-    return tables(entries, referenced, 3 * size), mem
+
+    def from_code(addr: int) -> bool:
+        return any(
+            listing.getInstructionContaining(ref.getFromAddress()) is not None
+            for ref in rm.getReferencesTo(space.getAddress(addr))
+        )
+
+    referenced = {e.address for e in entries if from_code(e.address)}
+    # Walking every instruction costs seconds (armv7 Conscrypt: 6 s), so the
+    # PC-relative fallback runs only when a run of entries starts unreferenced.
+    computed: dict[int, list[int]] = {}
+    runs = tables(entries, set(), 3 * size)
+    if any(run.address not in referenced for run in runs):
+        computed = _arm_pc_relative(program, {e.address for e in entries})
+        referenced |= set(computed)
+    return tables(entries, referenced, 3 * size), mem, computed
 
 
-def _classes(program, mem: _Memory, table: Table) -> tuple[list[str], list[str], str]:
+def _classes(
+    program, mem: _Memory, table: Table, computed: dict[int, list[int]]
+) -> tuple[list[str], list[str], str]:
     """(registering functions, class-name strings they refer to, the one nearest).
 
     Nearest: the candidate whose referencing instruction is closest to an
@@ -199,6 +265,11 @@ def _classes(program, mem: _Memory, table: Table) -> tuple[list[str], list[str],
         if func is not None:
             users[str(func.getName())] = func
             table_refs.append(int(ref.getFromAddress().getOffset()))
+    for at in computed.get(table.address, []):
+        func = fm.getFunctionContaining(space.getAddress(at))
+        if func is not None:
+            users[str(func.getName())] = func
+            table_refs.append(at)
     found: dict[str, int] = {}
     for func in users.values():
         for insn in listing.getInstructions(func.getBody(), True):
@@ -222,11 +293,11 @@ def _prototype(entry: Entry, name: str) -> str:
 
 def _resolve(program, classes: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Every table with its class and per-entry names."""
-    found, mem = _scan(program)
+    found, mem, computed = _scan(program)
     chosen = {parse_address(k): v for k, v in (classes or {}).items()}
     out = []
     for table in found:
-        users, candidates, nearest = _classes(program, mem, table)
+        users, candidates, nearest = _classes(program, mem, table, computed)
         cls = chosen.get(table.address)
         if cls is not None and class_name(cls) is None:
             raise GhidraError(f"Not a class name: {cls!r}", error_type="InvalidArgument")

@@ -1,7 +1,7 @@
 /* Fixture for find_jni_natives / apply_jni_natives: a JNI library that exports
  * only JNI_OnLoad and registers its natives with RegisterNatives. Built by
  * .github/workflows/fixtures.yml for x86-64 and ARMv7 Thumb (clang + lld, no C
- * library: the JNI types are declared here), then committed.
+ * library: the JNI types are declared here; stripped), then committed.
  *
  *   widget_methods  com/example/Widget   4 entries, "scale" overloaded
  *   codec_methods   Lcom/example/Codec;  2 entries, adjacent to widget_methods

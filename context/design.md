@@ -904,6 +904,15 @@ control that exports `Java_*` instead.
   registration loads the class and the array together. 8 of 9 resolve. fbjni's
   `NativeRunnable` registers through a template with no class string. `classes`
   overrides per array.
+- ARM32 position-independent code builds an array's address as `ldr Rd, [literal]`
+  then `add Rd, pc`. Ghidra resolves that when the value goes to a direct call
+  (Conscrypt's `jniRegisterNativeMethods`), but not when it goes only to an indirect
+  one, which is how `(*env)->RegisterNatives` is called. The Thumb fixture then had
+  no code reference to either array: both read as one, with no class. When a run of
+  entries starts with no reference from code, the scan resolves the idiom itself
+  (literal + the add's address + 4 in Thumb, + 8 in ARM). Walking every instruction
+  costs 6 s on armv7 Conscrypt, hence the gate. Only references from instructions
+  count: the Thumb array start was also referenced from data, which had hidden it.
 - armv7 Conscrypt: 39 of the 288 targets had no function (only Thumb instructions,
   reached through the array alone). `apply_jni_natives` creates them. Thumb function
   pointers have bit 0 set; the scan clears it.
