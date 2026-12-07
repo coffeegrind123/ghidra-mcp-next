@@ -488,8 +488,11 @@ MAYBE (measurement named):
   carried across sessions. Found while measuring: `apply_function_id` never applied
   anything (12.2: removed overload, 12.0: search only); fixed, with a live test.
 - Similar functions within one program (kawaiidra `find_similar_functions`; ours
-  refuses same-database matching, `matching.py:358`): precision@10 of BSim/fuzzy
-  features against a histogram scorer and size alone.
+  refuses same-database matching, `matching.py:358`): PORTED 2026-12-07 as
+  `find_similar_functions` (design.md "Similar functions"). On libsqlite3 3.46.1, with
+  name families from dbgsym, our fuzzy features scored p@1 0.32/0.41 (code/module
+  families), BSim 0.28/0.34, a mnemonic histogram 0.21/0.19 and size alone 0.01/0.02.
+  Chance is about 0.02/0.05.
 - Persistent typed findings, claims and open questions (C64 knowledge graph; reopens the
   bethington property-map SKIP): SKIPPED 2026-12-07 on usage. Every local transcript
   (633 ghidra MCP calls, subagents included): 15 programs opened. Only one (`/bin/ls`)

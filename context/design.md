@@ -975,6 +975,38 @@ present in a corpus build (678 for 3.40 alone, 764 for 3.34 + 3.40 + 3.54). Harn
   and a `LanguageID` on 12.0. It skips default-named functions (3.40: 1,913 of 3,370
   added).
 
+## Similar functions (find_similar_functions)
+
+Measured 2026-12-07 (12.2). Debian libsqlite3 3.46.1 amd64 as shipped, truth names
+from its dbgsym. 1,779 functions of at least 10 instructions with a unique truth
+name. "Similar" means the same source family, with the groups fixed in
+`context/measure/similar/groups.py` before measuring. Code families are functions
+written to one pattern: `*Step`, `*Final/Value/Inverse`, vtab `*Filter/Next/Eof/
+Column/Rowid` and `*Connect/Create/BestIndex/...`, `sqlite3VdbeMem*`, and
+`sqlite3_(value|column|result|bind)_*`. Module families are fts3, fts5, json,
+rtree, btree, pager, wal, unix VFS, expr and where. Each family member with more
+than 10 relatives is a query. Chance level is a family's share of the pool, about
+0.02 for code families and 0.05 for module families.
+
+| Scorer | Code p@1 | Code p@10 | Module p@1 | Module p@10 | Per query |
+|---|---|---|---|---|---|
+| fuzzy (`matching.similarity` over `export_function_signatures`) | 0.316 | 0.189 | 0.414 | 0.234 | 21-33 ms |
+| BSim self-query (H2, `medium_nosize`, QueryNearest max 11) | 0.283 | 0.157 | 0.335 | 0.162 | DB 36 s, all 2.5 s |
+| mnemonic histogram, cosine | 0.211 | 0.137 | 0.192 | 0.120 | 7-9 ms |
+| instruction count only | 0.013 | 0.084 | 0.019 | 0.041 | 1 ms |
+
+- BSim's LSH returned under 10 neighbours for many functions (mean 8.1, none for
+  95 of 1,784), which lowers its p@10. p@1 is the fairer comparison, and fuzzy still
+  leads there.
+- Ported as `find_similar_functions`, with the fuzzy scorer. Features are cached per
+  program revision in `Session.scratch`, so the tool is `lane.MAIN_ONLY`. A rename
+  changes callee identities, so any change empties the cache. The first call on
+  libsqlite3 (about 3,600 functions) took 28 s; later calls took 0.1-0.2 s.
+  Example: `sqlite3_column_int` ranks `sqlite3_column_bytes`, `_bytes16` and `_type`
+  first (0.76).
+- match_functions still refuses a database against itself. Within one program the
+  pairing is one-to-one and would remove the very siblings this tool ranks.
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a

@@ -146,6 +146,7 @@ signature and documentation.
 | `delete_function` |  | Remove the function definition containing an address; instructions stay. |
 | `diff_functions` |  | Diff two functions, by instruction or by decompiled C. |
 | `disassemble_function` | yes | List the instructions in the body of the function containing an address. |
+| `find_similar_functions` |  | Rank the program's other functions by how much they look like one function. |
 | `get_code_unit` |  | Classify what occupies an address: instruction, defined data or undefined bytes. |
 | `get_function` | yes | Describe the function containing an address: bounds, signature and flags. |
 | `get_function_prototype` |  | Get the full type signature (prototype) of a function. |

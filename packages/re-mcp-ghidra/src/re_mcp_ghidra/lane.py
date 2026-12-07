@@ -53,6 +53,7 @@ MAIN_ONLY = frozenset(
         "version_track_sessions",  # live VT sessions (scratch)
         "version_track_matches",
         "find_capabilities",  # capa result cache (scratch); capa's context is global
+        "find_similar_functions",  # function signature cache (scratch)
     }
 )
 
