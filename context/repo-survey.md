@@ -517,12 +517,24 @@ MAYBE (measurement named):
 - Project checkpoints (ByteLand): `.rep` copy time against undo/re-import on a large project.
 - Change journal and per-op `expect` in batch (jaenster): two-writer sessions.
 - TOON output (jaenster): tokens against JSON on list pages.
-- `detect_table` (jaenster): does `analyze_vtable` already cover dispatch tables?
+- `detect_table` (jaenster): SKIPPED 2026-12-07. libsqlite3 (12.2): 88 runs of 3+
+  non-null pointers in data blocks; 36 hold only function pointers (551 slots).
+  `analyze_vtable` read 35 of them whole: 24 exactly, 11 further than the run, across
+  the NULL slots sqlite leaves in its method tables, which jaenster's stop-at-NULL scan
+  cuts short; 1 (0x258560) stopped after 1 of 7 slots at a code-referenced slot. 29
+  runs mix function, string and data pointers: arrays of structs (FuncDef), which a
+  flat pointer list reads no better. String tables: `set_type` with `char *[N]` and
+  `read_data_value` (decodes each string) already cover them.
 - `delete_namespace` (jaenster): PORTED 2026-12-07. Empty namespaces do linger after
   moves (measured on 12.2), and no tool could remove one. Ours refuses a non-empty
   namespace or moves its contents up; deleting with contents deletes functions. The
   probe also found that "::name" could not move a symbol back to global (fixed).
-- `add_external_function` (13bm): same decompiled result from existing type tools?
+- `add_external_function` (13bm): SKIPPED 2026-12-07. Measured on 12.2 with a
+  dlsym-style slot (gotcall's `call [got]` patched to a zero `.data` qword): the
+  decompiled call is `(*_data_start)(...)`; 13bm's external function plus a data
+  reference from the slot (Java or our `add_data_xref`) leaves it unchanged;
+  `parse_type_declaration` + `apply_type_at_address` + `rename_symbol` gives
+  `(*getenv)(...)` with the typedef's return and parameter types.
 - Durable `operation_id` receipts (mecha): only if workers restart mid-task.
 - OAuth 2.1 and upload slots (jaenster, ByteLand), ROP gadgets/checksec (13bm): only if
   remote serve or exploitation work comes into scope.
