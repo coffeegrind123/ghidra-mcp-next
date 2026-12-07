@@ -55,7 +55,7 @@ plus `lzma_crc32` and `get_progress`.
 ## Ghidra 12.2 (measured 2026-11-29)
 
 Same corpus, harness and truth, on Ghidra 12.2 / JDK 25 after the VT import-space fix
-(5564399). The harness now skips `EXTERNAL:` pairs, which `auto_version_track` returns
+(dc7ba74). The harness now skips `EXTERNAL:` pairs, which `auto_version_track` returns
 since that fix (imports are never scored functions). Nothing else ran during the runs.
 
 | Method | 5.4.1->5.8.1 P / R (177 scored) | 5.8.1->5.8.4 P / R (184 scored) |
@@ -119,7 +119,7 @@ larger set it failed the close pair. Decide only after scoring on a common set (
 ## Common set, 12.0.3 vs 12.2 with the FDE restore (2026-11-29)
 
 Same corpus, truth and harness on both versions (12.2 with `restore_fde_functions`,
-83353cb). `measure.py` now also writes `<method>_names.json` (scored / correct / wrong
+096acfd). `measure.py` now also writes `<method>_names.json` (scored / correct / wrong
 names), and `score_common.py` scores runs on the names every run scored. With the restore,
 12.2 scores the same sets as 12.0.3 again (267 and 296; the far-pair common set is 266),
 so the 177/184 tables above are superseded. Precision / recall on the common set:
@@ -215,7 +215,7 @@ Earlier (superseded where they conflict):
   | 5.8.1 -> 5.8.4 | 1.000 / 0.233 | 1.000 / 0.493 | 0.988 / 0.818 | 0.996 / 0.831 |
 
   Imports were among those name pairs but were never accepted: their EXTERNAL
-  addresses were written as bare offsets and read back as RAM (fixed in 5564399).
+  addresses were written as bare offsets and read back as RAM (fixed in dc7ba74).
   Accepted as seeds, vt rose again: **1.000 / 0.461** (large gap) and
   **1.000 / 0.527** (close pair); bsim unchanged (0.988 / 0.899, 0.996 / 0.831).
 

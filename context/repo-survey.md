@@ -13,16 +13,16 @@ Ported (every one with live tests against real Ghidra):
 
 | What | Commit |
 |---|---|
-| parse_c_source / parse_type_declaration kept only the last declared type (bug found by comparison; CParser storing mode) | e1d932f |
-| Documentation propagation: get_function_hashes (FID, VT hashers), get/apply_function_documentation, match_functions, propagate_documentation (.gdt type transfer, one undo step) | f0bcbfc |
-| Direct write calls get their own transaction (found while porting) | 1adeae5 |
-| set_variable_storage, set_flow_override, clear_flow_and_repair, create_label, delete_label | 46470be |
-| list_analyzers, configure_analyzer, run_auto_analysis(analyzers=[...]) | 8badfef |
-| Data type categories, rename, clone (copy), consolidate (replaceDataType), find_data_type_uses | 6a30ce2 |
-| Ghidra Server users, repository permissions (merged ACL), server-side checkout listing, terminate by id | 285dc03 |
-| get_function_metrics (dominator loops), analyze_call_graph, find_code_gaps, get_function_pcode, analyze_dataflow, diff_functions | 91998c4 |
-| Equates, function tags, set_function_class / list_class_members, wildcard search_bytes | 5cf8e7a |
-| Fuzzy matching (export_function_signatures, one-to-one with margin), diff_functions_across | 4cb6a65 |
+| parse_c_source / parse_type_declaration kept only the last declared type (bug found by comparison; CParser storing mode) | d6f3ab0 |
+| Documentation propagation: get_function_hashes (FID, VT hashers), get/apply_function_documentation, match_functions, propagate_documentation (.gdt type transfer, one undo step) | a427378 |
+| Direct write calls get their own transaction (found while porting) | 382cea7 |
+| set_variable_storage, set_flow_override, clear_flow_and_repair, create_label, delete_label | f47e344 |
+| list_analyzers, configure_analyzer, run_auto_analysis(analyzers=[...]) | bdf88a9 |
+| Data type categories, rename, clone (copy), consolidate (replaceDataType), find_data_type_uses | 44eab4a |
+| Ghidra Server users, repository permissions (merged ACL), server-side checkout listing, terminate by id | cd4fd7f |
+| get_function_metrics (dominator loops), analyze_call_graph, find_code_gaps, get_function_pcode, analyze_dataflow, diff_functions | e692778 |
+| Equates, function tags, set_function_class / list_class_members, wildcard search_bytes | b4055e0 |
+| Fuzzy matching (export_function_signatures, one-to-one with margin), diff_functions_across | 368a163 |
 
 Measured and skipped:
 - Thunk no-return chain walk: on Ghidra 12.0.3, `setNoReturn` on a thunk sets it on the
@@ -61,7 +61,7 @@ compile units. Probes are in the session scratchpad; the numbers are below.
   read the last four. Two problems found while porting: the Disassembler group drops out
   of `getOptionsNames()` after later edits (design.md "Program options"), and the shared
   decompiler ignored a Prototype Evaluation change. Test watched failing first.
-- BSim as the fuzzy engine: done earlier. It is a `match_functions` algorithm (89e4fdc,
+- BSim as the fuzzy engine: done earlier. It is a `match_functions` algorithm (430c647,
   `matching-measurements.md`).
 - Rule-driven API/IOC scans: SKIP. Their rules match API names by substring, which gives
   false positives. The exact-name form is find_common_callers(addresses, depth): imports
@@ -90,25 +90,25 @@ Ported:
 
 | What | Commit |
 |---|---|
-| Import addresses lost their EXTERNAL space; get_xrefs_to on an import found nothing (bug found by comparison) | b50f76c |
-| Failed Python GhidraScripts committed their changes on 12.0/12.1 (bug found by comparison) | 399e07c |
-| decompile_function line numbers, per-line addresses, paging | e3ba0fb |
-| find_constant_uses (all operand objects), search_comments, find_function_candidates | 345c655 |
-| run_ghidra_script time limit with rollback, file-backed capped output | d2feb48 |
-| Not-found errors list close names; "code but no function" hint | b71a870 |
-| set_decompiler_comment(line=) places comments by decompiled line | ea039c0 |
-| get_call_graph direction/depth/cycle markers/truncation; find_common_callers (counts imports) | 89d28fd |
-| analyze_dataflow typed, located stops (parameter/slot, global, load, call_result, store, call_arg, return); operand constants no longer origins; find_variable_accesses; ReVa dataflow fixture | eafc50e, d7e614e |
-| Namespace-qualified names resolve ("Dog::vtable") | 0fe18a0 |
-| analyze_vtable, find_vtables_containing, find_vtable_callers (adjacent-table merge fixed, pure-virtual gap kept, typed/offset_only confidence); ReVa C++ fixture | 61dd391 |
-| diff_functions / diff_functions_across level="decompiled" with artifact classes (var-renumber, string-label) | bc1d5b2 |
-| Signature export pages overlapped (found while reading the matcher for diff_programs) | a3a524d |
-| diff_programs (code/callees/size/bytes change types, unmatched listed, analysis warning) | 3b8ccac |
-| diff_strings (strings, or defined data as type=value, multiset across builds) | a9a7f70 |
-| diff_programs: callees compared through the match (rename/edit of a callee no longer flags its callers; found by CI) | 50315d3 |
-| list_names source/type/external/default-name filters; list_functions tag/untagged/default names; get_function thunk_target | 6ca5f77 |
-| set_bookmark type; list_bookmarks type/category/regex/range filters and categories | 9d659f8 |
-| find_import_references (direct, thunk, IAT/GOT pointer); list_imports original_name and ordinal | 1917602 |
+| Import addresses lost their EXTERNAL space; get_xrefs_to on an import found nothing (bug found by comparison) | d764339 |
+| Failed Python GhidraScripts committed their changes on 12.0/12.1 (bug found by comparison) | bf7fab5 |
+| decompile_function line numbers, per-line addresses, paging | 553978a |
+| find_constant_uses (all operand objects), search_comments, find_function_candidates | 15495e9 |
+| run_ghidra_script time limit with rollback, file-backed capped output | 48c3b3c |
+| Not-found errors list close names; "code but no function" hint | 9b9fe0f |
+| set_decompiler_comment(line=) places comments by decompiled line | 4f031ec |
+| get_call_graph direction/depth/cycle markers/truncation; find_common_callers (counts imports) | 9ccaa64 |
+| analyze_dataflow typed, located stops (parameter/slot, global, load, call_result, store, call_arg, return); operand constants no longer origins; find_variable_accesses; ReVa dataflow fixture | 47cd0d9, 3e6d441 |
+| Namespace-qualified names resolve ("Dog::vtable") | 25afae0 |
+| analyze_vtable, find_vtables_containing, find_vtable_callers (adjacent-table merge fixed, pure-virtual gap kept, typed/offset_only confidence); ReVa C++ fixture | 58ffccc |
+| diff_functions / diff_functions_across level="decompiled" with artifact classes (var-renumber, string-label) | f489797 |
+| Signature export pages overlapped (found while reading the matcher for diff_programs) | 808ef83 |
+| diff_programs (code/callees/size/bytes change types, unmatched listed, analysis warning) | e0d34b6 |
+| diff_strings (strings, or defined data as type=value, multiset across builds) | 933dea4 |
+| diff_programs: callees compared through the match (rename/edit of a callee no longer flags its callers; found by CI) | 71b0957 |
+| list_names source/type/external/default-name filters; list_functions tag/untagged/default names; get_function thunk_target | cf434da |
+| set_bookmark type; list_bookmarks type/category/regex/range filters and categories | 62b10eb |
+| find_import_references (direct, thunk, IAT/GOT pointer); list_imports original_name and ordinal | b542ab5 |
 
 MAYBE items measured (12.2, 2026-11-30):
 
@@ -123,7 +123,7 @@ MAYBE items measured (12.2, 2026-11-30):
   `get_xrefs_to(context_lines=)`.
 - `list_strings(include_referencing_functions)` (§8): SKIP. find_code_by_string takes the
   same regex and returns every matching string with its referencing functions in one call.
-- VT correlators (§4): done (89e4fdc). thunk_target (§8): done (6ca5f77). change-processor
+- VT correlators (§4): done (430c647). thunk_target (§8): done (cf434da). change-processor
   (§10): SKIP, open_database takes language.
 
 Left: inter-procedural dataflow, `get_comments` over a range, per-line asm, post-write
@@ -139,25 +139,25 @@ Ported:
 
 | What | Commit |
 |---|---|
-| get_xrefs_to follows thunks (with the address-space fix) | b50f76c |
-| Ghidra 12.2 removed DataTypeManager.remove(dt, monitor); CI now tests 12.2 | ff45bce |
-| One shared decompiler per program with the program's options (~14x faster) | 44d238c |
-| search_decompiled with resume cursor and revision-keyed cache | 83065f2 |
-| Context registers, relocations, set_function_thunk | 345c655 |
-| decompile timeout_s | e3ba0fb |
-| Decompiler variable edits by storage, verified read-back, edit_decompiler_variables (atomic); EditDisplaced for the measured silent neighbour deletion | 1af139e |
-| set_function_prototype applies the calling convention, varargs and noreturn (ApplyFunctionSignatureCmd, name kept) and accepts `__thiscall` (taken out before CParser, set after) | 2b29476 |
-| Analysis deadline: open_database analysis_timeout_s, run_auto_analysis / reanalyze_range timeout_s, GHIDRA_MCP_ANALYSIS_TIMEOUT_S; a stopped run keeps partial results and is not marked analyzed (pyghidra.analyze marks it either way) | d6892e1 |
+| get_xrefs_to follows thunks (with the address-space fix) | d764339 |
+| Ghidra 12.2 removed DataTypeManager.remove(dt, monitor); CI now tests 12.2 | a50ddd6 |
+| One shared decompiler per program with the program's options (~14x faster) | aae29e1 |
+| search_decompiled with resume cursor and revision-keyed cache | bc42af3 |
+| Context registers, relocations, set_function_thunk | 15495e9 |
+| decompile timeout_s | 553978a |
+| Decompiler variable edits by storage, verified read-back, edit_decompiler_variables (atomic); EditDisplaced for the measured silent neighbour deletion | 988c608 |
+| set_function_prototype applies the calling convention, varargs and noreturn (ApplyFunctionSignatureCmd, name kept) and accepts `__thiscall` (taken out before CParser, set after) | bb643e3 |
+| Analysis deadline: open_database analysis_timeout_s, run_auto_analysis / reanalyze_range timeout_s, GHIDRA_MCP_ANALYSIS_TIMEOUT_S; a stopped run keeps partial results and is not marked analyzed (pyghidra.analyze marks it either way) | 9afb5e7 |
 
 Found while testing 12.2 (not from either repo): Ghidra 12.2 clients reject a Ghidra
-Server's self-issued certificate; GHIDRA_MCP_SERVER_CACERTS / _TRUST_LOOPBACK (bf97d1c).
+Server's self-issued certificate; GHIDRA_MCP_SERVER_CACERTS / _TRUST_LOOPBACK (67237ca).
 
-| Version Tracking inside the destination worker (source read-only from its saved project): version_track, version_track_correlate, version_track_matches (one-to-one best view), apply_version_tracking, auto_version_track, close_version_track; match_functions algorithm vt / bsim (BSim pairs under confidence 10 dropped). Measured facts in design.md "Version Tracking"; numbers in matching-measurements.md (fuzzy stays the default) | 89e4fdc |
+| Version Tracking inside the destination worker (source read-only from its saved project): version_track, version_track_correlate, version_track_matches (one-to-one best view), apply_version_tracking, auto_version_track, close_version_track; match_functions algorithm vt / bsim (BSim pairs under confidence 10 dropped). Measured facts in design.md "Version Tracking"; numbers in matching-measurements.md (fuzzy stays the default) | 430c647 |
 
 Found while measuring 12.2 (not from either repo): 12.2 stopped creating functions at FDE
-starts; `restore_fde_functions` brings them back (83353cb). The §3.5 numbers now include a
+starts; `restore_fde_functions` brings them back (096acfd). The §3.5 numbers now include a
 gcc/clang pair and a large library; bsim is the recommended engine for changed code
-(a8426cc, `matching-measurements.md`).
+(7e6f615, `matching-measurements.md`).
 
 MAYBE items measured (12.2):
 
@@ -186,22 +186,22 @@ Verified and fixed (measured on 12.2):
 
 | What | Commit |
 |---|---|
-| Type strings: `char[16]`, `int *[4]`, `uint32_t`, `longlong` and category paths were refused by every type-taking tool; now our names first, then the path, then Ghidra's `DataTypeParser` | fad4a8c |
-| Pointers from type strings were 4 bytes on 64-bit programs (a `char *` member put the next at offset 4); now the program's pointer size (found while testing the above) | fad4a8c |
-| `add_struct_member` at an offset reports the member it replaced (a partial overlap is refused by Ghidra already; the survey's "silently deletes" claim was only half right) | fad4a8c |
-| `GHIDRA_MCP_DISABLE_EXECUTE` did not stop `run_ghidra_script` running any script by absolute path, `../` or a symlink; now confined to the script directories | 82f00a3 |
+| Type strings: `char[16]`, `int *[4]`, `uint32_t`, `longlong` and category paths were refused by every type-taking tool; now our names first, then the path, then Ghidra's `DataTypeParser` | 73d61f0 |
+| Pointers from type strings were 4 bytes on 64-bit programs (a `char *` member put the next at offset 4); now the program's pointer size (found while testing the above) | 73d61f0 |
+| `add_struct_member` at an offset reports the member it replaced (a partial overlap is refused by Ghidra already; the survey's "silently deletes" claim was only half right) | 73d61f0 |
+| `GHIDRA_MCP_DISABLE_EXECUTE` did not stop `run_ghidra_script` running any script by absolute path, `../` or a symlink; now confined to the script directories | 29bf08b |
 
 Ported:
 
 | What | Commit |
 |---|---|
-| infer_structure: Ghidra's Auto Create Structure (`FillOutStructureHelper.processStructure`, as `FillOutStructureCmd` does it); a structure pointer is extended, not duplicated (measured: second run adds no type) | 79d8a5d |
-| patch_instruction / assemble_instruction take several lines; a patch is disassembled in place (`GenericAssembler.assemble`). The first use per processor builds the assembler: 34 s on x86-64 | ba6fc4f |
-| list_defined_data by type regex, label regex, memory block | 37f92f3 |
-| make_byte_pattern: operand bits from `getOperandValueMask` for operands that refer to addresses, plus relocated bytes, become wildcards; grows until `Memory.findBytes` matches once | 3b58ebc |
+| infer_structure: Ghidra's Auto Create Structure (`FillOutStructureHelper.processStructure`, as `FillOutStructureCmd` does it); a structure pointer is extended, not duplicated (measured: second run adds no type) | 171f227 |
+| patch_instruction / assemble_instruction take several lines; a patch is disassembled in place (`GenericAssembler.assemble`). The first use per processor builds the assembler: 34 s on x86-64 | ae71337 |
+| list_defined_data by type regex, label regex, memory block | 65df36b |
+| make_byte_pattern: operand bits from `getOperandValueMask` for operands that refer to addresses, plus relocated bytes, become wildcards; grows until `Memory.findBytes` matches once | f83949a |
 
-PORT done: program export, `export_program` (0443eaa), with the relocation warning on
-patches (0db0888). It also covers the `.gzf` export MAYBE (bethington, ReVa).
+PORT done: program export, `export_program` (4bcadb7), with the relocation warning on
+patches (19114a9). It also covers the `.gzf` export MAYBE (bethington, ReVa).
 
 MAYBEs measured and ported (12.2): struct replace from C text in a non-root category
 (parse_c_source / parse_type_declaration `category`: a same-named struct elsewhere was
@@ -222,12 +222,12 @@ Verified and fixed (measured on 12.2):
 
 | What | Commit |
 |---|---|
-| Re-opening a rebuilt or replaced binary answered from the old analysis without a word (`/bin/true` project reopened after the file became `/bin/ls`: 229 functions). Now a warning compares `getExecutableSHA256()` with the file | 0843a8a |
-| A bare name shared by symbols at several addresses (75 of 888 names in `/bin/ls`, e.g. `caseD_14` in five switch namespaces; `A::Init` / `B::Init`) resolved to the first; now refused with the qualified candidates | ed74f9f |
-| `disassemble_function` had no paging; offset/limit/has_more and include_bytes | 4f0c00f |
+| Re-opening a rebuilt or replaced binary answered from the old analysis without a word (`/bin/true` project reopened after the file became `/bin/ls`: 229 functions). Now a warning compares `getExecutableSHA256()` with the file | 6095b97 |
+| A bare name shared by symbols at several addresses (75 of 888 names in `/bin/ls`, e.g. `caseD_14` in five switch namespaces; `A::Init` / `B::Init`) resolved to the first; now refused with the qualified candidates | 49dff96 |
+| `disassemble_function` had no paging; offset/limit/has_more and include_bytes | 90f6be4 |
 
 PORT done: apply a `.gdt` archive's function signatures by name,
-`apply_function_signatures` (e707cfa); load a PDB, `load_pdb` (doAnalysis from a
+`apply_function_signatures` (d40962a); load a PDB, `load_pdb` (doAnalysis from a
 one-shot analyzer, not `setPdbFileOption`: see design.md "Loading a PDB").
 
 SKIP after measurement: ChromaDB semantic search. Their setup was rebuilt exactly:
@@ -259,7 +259,7 @@ configure_analyzer and run_auto_analysis now warn on ELF.
 PORT done: a scheduled latest-Ghidra CI job. `ghidra-latest.yml` runs every Monday, plus
 by hand with `force`. It runs the live tests on Ghidra's latest release through the
 reusable `live.yml`, takes the JDK from the release's `application.java.min`, and skips
-when ci.yml's matrix already has that version (dfde34d; the forced run 46607071996
+when ci.yml's matrix already has that version (56827c8; the forced run 46607071996
 passed on 12.2).
 
 PORT done (2026-12-01): bulk directory import together with library linking. Their
@@ -530,7 +530,7 @@ MAYBE (measurement named):
   Harness: `context/measure/impact/`.
 - Ghidra API and recipe search for `execute` (mecha, wellingtonlee): DROPPED
   2026-12-07. 161 unique execute calls in 8 real sessions: 8 errors (5.0%), 2 of them
-  wrong Java attribute names (1.2% of calls). On 12.2 the did-you-mean hint (d253893)
+  wrong Java attribute names (1.2% of calls). On 12.2 the did-you-mean hint (4992401)
   fixes one (`getFunctionAfter` -> `getFunctions`); the other is an API 12.x removed
   (`DefinedDataIterator.definedStrings`), 1 call in 161. The other errors: 2 empty
   lookups, 1 struct fit, 1 exporter NPE, 1 JPype array type, and 1 `toAddr` overflow

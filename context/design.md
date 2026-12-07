@@ -283,7 +283,7 @@ with `TypeInUse` (first 20 uses plus the total) unless `force`, and report
 ## Address strings
 
 `0x...` hex; zero-padded digits hex (Ghidra's own `str(Address)` form, read as decimal
-before 2ac9312, which silently hit another address); other digits decimal; a word that
+before f490d64, which silently hit another address); other digits decimal; a word that
 is valid hex and a symbol name (`dead`) resolves to the symbol first.
 
 ## Program export
