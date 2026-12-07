@@ -127,3 +127,25 @@ jobs:
         with:
           name: jninatives-fixture
           path: tests/live/fixtures/jninatives/*.so
+
+  apihash:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build a PE that resolves kernel32 exports by name hash (no imports)
+        working-directory: tests/live/fixtures/apihash
+        run: |
+          set -eux
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          LINK=$(ls /usr/bin/lld-link* 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$LINK" ]; then sudo apt-get update && sudo apt-get install -y lld; LINK=$(ls /usr/bin/lld-link* | sort -V | tail -1); fi
+          CFLAGS="--target=x86_64-pc-windows-msvc -O1 -fno-stack-protector -mno-stack-arg-probe -ffreestanding"
+          "$CC" $CFLAGS -c apihash.c -o apihash.obj
+          "$LINK" /entry:apihash_entry /subsystem:console /nodefaultlib /Brepro \
+            /out:apihash.exe apihash.obj
+          sha256sum apihash.exe
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apihash-fixture
+          path: tests/live/fixtures/apihash/apihash.exe

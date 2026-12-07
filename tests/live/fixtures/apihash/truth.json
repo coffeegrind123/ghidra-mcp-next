@@ -1,0 +1,12 @@
+{
+ "ror13": {
+  "GetStdHandle": "0x7487D823",
+  "WriteFile": "0xE80A791F",
+  "VirtualAlloc": "0x91AFCA54",
+  "RtlMoveMemory": "0xCF14E85B"
+ },
+ "fnv1a": {
+  "LoadLibraryA": "0x53B2070F",
+  "ExitProcess": "0x0E80FD3A"
+ }
+}
