@@ -71,6 +71,17 @@ mgr.addUserFidFile(path)
 return int(res.getTotalAdded())
 """
 
+DETACH_FIDB = """
+from ghidra.feature.fid.db import FidFileManager
+mgr = FidFileManager.getInstance()
+gone = 0
+for f in list(mgr.getUserAddedFiles()):
+    if str(f.getPath()) == {path!r}:
+        mgr.removeUserFile(f)
+        gone += 1
+return gone
+"""
+
 CLEAR_PROBES = """
 from ghidra.program.model.symbol import SourceType
 cleared = 0
@@ -108,6 +119,13 @@ async def _scenario(work: Path) -> dict[str, Any]:
             addr: await rec.tool("get_function", address=addr)
             for addr, _, _ in out["probes"]["result"]
         }
+        # Ghidra keeps user FID files in its preferences: detach this one.
+        out["detached"] = await rec(
+            "execute",
+            database=rec.database,
+            read_only=True,
+            code=DETACH_FIDB.format(path=str(work / "probe.fidb")),
+        )
     return out
 
 
@@ -116,13 +134,16 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     return asyncio.run(_scenario(tmp_path_factory.mktemp("fid")))
 
 
-def test_shipped_msvc_databases_run_on_a_gcc_program(run):
-    # Ghidra offers its MSVC x64 databases for any x86-64 program: the call works
-    # (12.2 failed here on a removed openFidQueryService overload) and names nothing
-    # of the probes.
+def test_without_a_gcc_database_it_applies_nothing_or_refuses(run):
+    # Before any user database: 12.0 and 12.1 run the shipped MSVC x64 databases on
+    # any x86-64 program, 12.2 matches the compiler and refuses. Either way the call
+    # works (12.2 used to fail here on a removed openFidQueryService overload).
     r = run["msvc_only"]
-    assert not r["is_error"], r
-    assert r["status"] == "applied"
+    if r["is_error"]:
+        assert r["error_type"] == "NotAvailable", r
+        assert "gcc" in r["error"], r
+    else:
+        assert r["status"] == "applied", r
 
 
 def test_the_built_database_holds_the_probes(run):
@@ -141,3 +162,4 @@ def test_apply_names_the_matched_functions(run):
     for addr, name, _ in run["probes"]["result"]:
         assert run["names"][addr]["name"] == name, (addr, run["names"][addr])
     assert r["functions_named"] >= PROBES, r
+    assert run["detached"]["result"] == 1, run["detached"]

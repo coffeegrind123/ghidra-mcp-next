@@ -966,8 +966,13 @@ present in a corpus build (678 for 3.40 alone, 764 for 3.34 + 3.40 + 3.54). Harn
   which only searches, and renamed nothing. It now applies the way FidAnalyzer does
   (`ApplyFidEntriesCommand`, the service's default thresholds; 6 arguments on 12.1+,
   5 on 12.0) and returns `functions_named`. Live test: `test_function_id_live.py`.
-- Ghidra's MSVC databases pass `canProcess` for any x86-64 program, gcc builds too,
-  so the "no database" refusal only fires for other processors.
+- With no user database, a gcc x86-64 program gets different answers by version.
+  12.0.3 and 12.1.4 run the MSVC databases on it (none of the probes named). 12.2's
+  `canProcess(FidProgramID)` also matches the compiler and refuses: NotAvailable.
+  Measured on CI. A local run first passed the other way, because measurement
+  scripts had left user databases registered.
+- `addUserFidFile` is stored in Ghidra's preferences (`FID.USER.ADDED`), so it
+  outlives the JVM. The live test detaches its database again.
 - A FID file attached while empty is never offered for any language: build it,
   then `removeUserFile` and `addUserFidFile` again (the first apply after building in
   the same JVM returned false).

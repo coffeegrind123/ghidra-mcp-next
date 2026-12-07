@@ -55,12 +55,12 @@ def register(mcp: FastMCP) -> None:
         """Name library functions from Ghidra Function ID (FID) databases, as its analyzer does.
 
         Hashes every function, looks the hashes up in the active FID databases for
-        the program's processor, and renames the matches with Ghidra's own
+        the program, and renames the matches with Ghidra's own
         thresholds; a match with several candidate names gets labels and a bookmark
-        instead. Ghidra ships MSVC databases only. They are still used on any x86
-        program, where they name little or nothing (0 on a gcc /bin/true), so
-        ELF/gcc code needs a user database (FidFileManager.addUserFidFile, through
-        execute). Fails with NotAvailable when no database covers the processor.
+        instead. Ghidra ships MSVC databases only, so ELF/gcc code needs a user
+        database (FidFileManager.addUserFidFile, through execute). Fails with
+        NotAvailable when no database covers the program (12.2 also matches the
+        compiler; 12.0 and 12.1 run the MSVC databases on any x86 program).
         Returns status "applied", fid_name and how many functions it renamed.
         """
         program = session.program
