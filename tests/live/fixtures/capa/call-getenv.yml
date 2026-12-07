@@ -1,0 +1,12 @@
+rule:
+  meta:
+    name: call getenv
+    namespace: lib/test
+    authors:
+      - ghidra-mcp-next tests
+    lib: true
+    scopes:
+      static: basic block
+      dynamic: unsupported
+  features:
+    - api: getenv

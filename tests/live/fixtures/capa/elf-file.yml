@@ -1,0 +1,11 @@
+rule:
+  meta:
+    name: elf file
+    namespace: executable/format
+    authors:
+      - ghidra-mcp-next tests
+    scopes:
+      static: file
+      dynamic: file
+  features:
+    - format: elf

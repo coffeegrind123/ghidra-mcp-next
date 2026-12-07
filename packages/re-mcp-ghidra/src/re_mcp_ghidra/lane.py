@@ -52,6 +52,7 @@ MAIN_ONLY = frozenset(
         "_export_types",  # a transaction on a scratch program
         "version_track_sessions",  # live VT sessions (scratch)
         "version_track_matches",
+        "find_capabilities",  # capa result cache (scratch); capa's context is global
     }
 )
 

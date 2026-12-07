@@ -23,6 +23,10 @@ dependencies = [
     "jpype1>=1.5,<1.7",
 ]
 
+[project.optional-dependencies]
+# find_capabilities / mark_capabilities: capa's rule engine and Ghidra extractor.
+capa = ["flare-capa>=10,<11"]
+
 [project.urls]
 Homepage = "https://github.com/coffeegrind123/ghidra-mcp-next"
 Repository = "https://github.com/coffeegrind123/ghidra-mcp-next"

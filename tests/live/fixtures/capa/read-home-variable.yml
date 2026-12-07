@@ -1,0 +1,17 @@
+rule:
+  meta:
+    name: read gotcall home variable
+    namespace: host-interaction/environment-variable
+    authors:
+      - ghidra-mcp-next tests
+    scopes:
+      static: function
+      dynamic: unsupported
+    att&ck:
+      - Discovery::System Information Discovery [T1082]
+    mbc:
+      - Discovery::System Information Discovery [E1082]
+  features:
+    - and:
+      - api: getenv
+      - string: GOTCALL_HOME

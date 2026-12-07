@@ -324,6 +324,7 @@ with its description.
 - **Symbols and references:** `names.py`, `xrefs.py`, `xref_edits.py`, `imports_exports.py`, `call_arguments.py`, `entry_points.py`, `demangle.py`, `search.py`, `comments.py`, `bookmarks.py`, `colors.py`, `program_tree.py`
 - **Types:** `types.py`, `data_type_lookup.py`, `structs.py`, `enums.py`, `c_source.py`, `function_id.py`
 - **Scripts and servers:** `scripts.py`, `versioning.py`
+- **Rule matching:** `capa_matches.py` (capa rules through capa's Ghidra extractor; optional `capa` extra)
 - **Utility:** `utility.py`
 
 ## Resources

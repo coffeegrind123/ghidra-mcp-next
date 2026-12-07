@@ -34,7 +34,7 @@ re-mcp-ghidra = { workspace = true }
 [dependency-groups]
 dev = [
     "re-mcp-core",
-    "re-mcp-ghidra",
+    "re-mcp-ghidra[capa]",
     "jsonschema>=4.20,<5",
     "pre-commit>=4.5,<5",
     "pytest>=9.0,<10",
@@ -76,7 +76,7 @@ ignore = [
 [tool.ruff.lint.isort]
 known-third-party = [
     "fastmcp", "mcp",
-    "pyghidra", "ghidra", "java", "generic", "jpype", "sarif",
+    "pyghidra", "ghidra", "java", "generic", "jpype", "sarif", "capa",
 ]
 
 [tool.pytest.ini_options]

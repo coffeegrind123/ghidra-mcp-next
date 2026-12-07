@@ -36,6 +36,11 @@ reduced to Ghidra only and rebuilt around transactions.
   databases by Ghidra's Function ID or Version Tracking hashes (only hashes unique
   on both sides). `propagate_documentation` copies names, prototypes, comments,
   labels, locals and the data types they use to the matches as one undo step.
+- **capa.** `find_capabilities` runs Mandiant's capa rules on the open, already
+  analyzed program and returns what each function does, with ATT&CK and MBC
+  entries; `mark_capabilities` bookmarks the matches. This needs the optional
+  `capa` extra and a [capa-rules](https://github.com/mandiant/capa-rules/releases)
+  directory.
 
 Opening programs without `GhidraProject` is what makes rollback, undo and save
 work. `GhidraProject` holds a transaction open on every program it opens, which
@@ -55,6 +60,9 @@ git clone https://github.com/coffeegrind123/ghidra-mcp-next
 cd ghidra-mcp-next
 uv sync
 ```
+
+`uv sync` installs the development tools, including capa. For a plain install
+with capa: `pip install 're-mcp-ghidra[capa]'`.
 
 ## Configure (Claude Code)
 
@@ -121,6 +129,7 @@ Every tool is listed in [docs/tools.md](docs/tools.md).
 | `GHIDRA_MCP_SCRIPT_DIRS` | unset | Extra GhidraScript directories (`:`-separated), searched before `~/ghidra_scripts` and Ghidra's own |
 | `GHIDRA_MCP_SYMBOL_CACHE` | `~/.cache/ghidra-mcp-next/symbols` | Local symbol store for PDBs `load_pdb` downloads (only when it is given `symbol_server`) |
 | `GHIDRA_MCP_DISABLE_EXECUTE` | unset | `1` removes `execute` (arbitrary Python in the server) and limits `run_ghidra_script` to scripts inside the script directories |
+| `GHIDRA_MCP_CAPA_RULES` | unset | capa-rules directory that `find_capabilities` and `mark_capabilities` use when they are not given `rules_path` |
 | `GHIDRA_MCP_DISABLE_BATCH` | unset | `1` removes `batch` |
 | `GHIDRA_MCP_DISABLE_TOOL_SEARCH` | unset | `1` lists every tool instead of 22 plus search |
 | `GHIDRA_MCP_MAX_WORKERS` | unlimited | Most databases open at once (1-8) |

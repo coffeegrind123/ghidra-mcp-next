@@ -12,6 +12,7 @@ signature and documentation.
 | Tool | Listed | What it does |
 |---|---|---|
 | `configure_analyzer` |  | Turn an analyzer on or off and change its settings. |
+| `find_capabilities` |  | Run capa's rules on the open program: what each function does (ATT&CK, MBC). |
 | `find_code_gaps` |  | Find executable bytes that belong to no function (missed code). |
 | `find_decompiled_calls` |  | Find function call sites in the decompiled output. |
 | `find_function_candidates` |  | Find referenced code that is not inside any function (likely missed functions). |
@@ -29,6 +30,7 @@ signature and documentation.
 | `list_analyzers` |  | List the program's auto-analysis analyzers with their settings. |
 | `list_switches` |  | Scan every function for computed-jump instructions (switch/jump tables), paginated. |
 | `load_pdb` |  | Load a Windows PDB: apply its types, symbol names and function signatures. |
+| `mark_capabilities` |  | Bookmark every capa match (type Info) so it shows in Ghidra's bookmark view. |
 | `reanalyze_range` |  | Disassemble from start_address to end_address, then rerun auto-analysis. |
 | `run_auto_analysis` |  | Run Ghidra's auto-analysis again on the open program, and wait. |
 | `score_documentation` |  | Rank functions by how much documentation they still need, worst first. |
