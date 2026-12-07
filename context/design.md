@@ -1007,6 +1007,41 @@ than 10 relatives is a query. Chance level is a family's share of the pool, abou
 - match_functions still refuses a database against itself. Within one program the
   pairing is one-to-one and would remove the very siblings this tool ranks.
 
+## Entropy map (SKIPPED)
+
+Measured 2026-12-07 (12.2). Samples: upstream UPX 5.3.1 (static release build) packing
+a copy of Debian's /bin/bash (1,265,648 -> 533,760 bytes), and the OpenWrt 23.05.5
+ath79 Archer C7 v2 squashfs factory image (16,252,928 bytes, sha256 3b39ec6d...).
+
+- UPX: three existing calls show it. `list_strings(filter_pattern="(?i)upx")` gives
+  the "$Info: This file is packed with the UPX executable packer" banner,
+  `list_functions` counts 3 functions, and `list_memory_blocks` shows a 1.3 MB RW
+  segment that is all zero and a 533 KB R-X one. Scanning the payload with
+  `read_bytes` (4,096 bytes a call) would take about 130 calls. One `execute` gave
+  4 KiB-window entropy of every initialized block, 1.8 MB, in 0.06 s:
+
+  ```python
+  import math, collections
+  out = []
+  for b in program.getMemory().getBlocks():
+      if not b.isInitialized():
+          continue
+      n = int(b.getSize()); buf = bytearray(n); b.getBytes(b.getStart(), buf)
+      win = []
+      for i in range(0, n, 4096):
+          c = collections.Counter(buf[i:i + 4096]); m = sum(c.values())
+          win.append(round(-sum(v / m * math.log2(v / m) for v in c.values()), 1))
+      out.append([b.getName(), str(b.getStart()), n, win])
+  return out
+  ```
+- Firmware: 64 KiB windows read 8.0 bits/byte for the first 6.3 MB, then 0.0 (0xFF
+  padding). Entropy finds "compressed up to here", but the kernel (LZMA) and the
+  rootfs (squashfs, xz) look the same. The boundary comes from a magic search: "hsqs"
+  is at file offset 0x23AF40 (searched in the file; `search_bytes` does the same on
+  a raw import, not run here).
+- Verdict: an entropy tool would save writing that one execute call. It would not
+  find anything the existing tools miss, so SKIP.
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a

@@ -543,8 +543,11 @@ MAYBE (measurement named):
   and kept Java objects would go stale across undo.
 - Offline API-hash resolution over export names (MartijnvanPraag, via online HashDB):
   agent calls and success with `execute` alone on an API-hashing sample.
-- Entropy map per block (MartijnvanPraag, wellingtonlee): packed payload located faster
-  than `list_memory_blocks` + `read_bytes`?
+- Entropy map per block (MartijnvanPraag, wellingtonlee): SKIPPED 2026-12-07
+  (design.md "Entropy map"). A UPX-packed bash shows itself in 3 existing calls
+  (banner string, 3 functions, an all-zero RW segment). One `execute` maps the entropy
+  of 1.8 MB in 0.06 s; `read_bytes` alone would take about 130 calls. On an OpenWrt
+  image, entropy cannot split the kernel from the rootfs; a magic search can.
 - Crypto byte tables in data, folded into the ReVa `list_common_constants` MAYBE
   (kawaiidra, revula): PORTED 2026-12-07 as `find_crypto_constants`. Tables are computed
   from their standards, and matching is by 16-byte windows, so tables with doubled rows
