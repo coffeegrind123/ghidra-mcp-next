@@ -758,6 +758,46 @@ namespace, libraries, external namespaces and function namespaces are refused.
 jaenster's `force=true` deletes the contents instead; not ported, since that deletes
 functions.
 
+## capa (find_capabilities, mark_capabilities)
+
+Measured 2026-12-07 (flare-capa 10.0.0, capa-rules v10.0.0, 12.2 / JDK 25, libsqlite3,
+4100 functions):
+
+- capa's Ghidra extractor reads the program from a module-global context
+  (`capa.features.extractors.ghidra.context.set_context(program, flat, monitor)`), so it
+  runs on the program the worker already has open; no second import or analysis.
+- On a program our server analyzed, it matched every rule vivisect matched (13, lib rules
+  included) plus `link function at runtime on Linux` and `authenticate HMAC`. capa's
+  own `-b ghidra` (its import, its `pyghidra.analyze`) missed 4 of vivisect's: the
+  extractor resolves the same `getpid` PLT call to `api(getpid)` on our analysis.
+- capa's extractor misses every import called through a GOT slot (`call [slot]`, ELF
+  without a PLT): `dereference_ptr` reads the slot, gets a pointer into Ghidra's
+  EXTERNAL block, which is RAM space, refuses to follow RAM pointers and looks the slot
+  address up in an import map keyed by the pointer value. gotcall's `call [0x103fb8]`
+  (-> 0x105000 = getenv) gave no `api` feature; libsqlite3 has 70 such calls
+  (`call [unlink@GOT]` at 0xac69c). Our extractor subclass adds the `api` features for
+  a CALL/J* whose memory operand holds a pointer to a known import. libsqlite3: 24 rules
+  instead of 15, none lost; the 9 added (delete file, read file, get current user,
+  change/check file permission, create/delete directory, map memory) all come from these
+  calls, which vivisect misses as well.
+- Matching is pure Python per function: 85 s for the whole program (rules load 0.1 s
+  from capa's cache). So the whole-program result is cached in `Session.scratch` by
+  (modification number, rules path, hash of every rule's text); filters (namespace,
+  regex, function, lib rules) apply to the cache. A one-function request with nothing
+  cached runs capa on that function alone (`FunctionFilter`) and is not cached.
+- capa lists every function before matching, then calls `is_library_function` once per
+  function: the wrapper there calls `cancel.check()`, so a cancel stops the run between
+  functions.
+- `find_capabilities` is in `lane.MAIN_ONLY` (the scratch cache, and capa's global
+  context, which two threads would overwrite).
+- `mark_capabilities` writes one Info bookmark per address: Ghidra keeps one bookmark
+  per (address, type, category), so rules sharing an address are joined with their
+  ATT&CK ids rather than overwriting each other.
+- flare-capa is the optional extra `re-mcp-ghidra[capa]`, imported only inside the
+  tools; on py3.13 every dependency installs from wheels. Rules are never bundled: the
+  `rules_path` parameter or `GHIDRA_MCP_CAPA_RULES`, refused with the release URL when
+  neither is set.
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a
@@ -787,6 +827,30 @@ program tree, prototype, decompiler tokens, function ranges). The rename list li
 
 `/mcp-audit` with the code-mode profile; target grade A. Exceptions go in
 `.mcpgraderc.json` with reasons.
+
+## Local checkpoints (add_to_version_control, restore_version)
+
+Measured 2026-12-07 on 12.2, a copy of the analyzed libsqlite3 project (25 MB `.rep`,
+8 files), pyghidra project API, no Ghidra Server:
+
+- ByteLand's checkpoints copy `project.gpr` + `project.rep/` aside and swap them back
+  (stopping the session). The copy costs 0.24 s on ext4, 0.61 s on the 9p mount.
+- A non-shared project has its own version control: `canAddToRepository()` is true,
+  `addToVersionControl` works with the program open (v1, kept checked out), `checkin`
+  0.21 s after a 0.21 s save, `undoCheckout(false)` 0.01 s (reverted a rename to the
+  last check-in), `checkout` 0.05 s, an older version opens read-only in 0.03 s. Two
+  versions took the `.rep` from 25 to 50 MB.
+- Rolling back further: `delete(v)` refuses a middle version ("Only the oldest or
+  latest version may be deleted") and the latest while checked out
+  (FileInUseException); after `undoCheckout`, deleting the latest takes 0.05 s, and a
+  checkout then gives the earlier version's content.
+
+So checkpoints are this project's local versioning, not a directory copy: history,
+comments and the existing check-in/history tools come with it. `add_to_version_control`
+adds the open program (refused in a server-bound project: `add_to_repository`);
+`restore_version(n)` undoes the checkout, deletes versions latest..n+1 and checks out
+again, local projects only, since server versions are everyone's. Both re-open the
+program (`session.reopen`) and are in `NOT_IN_TRANSACTION`.
 
 ## Version Tracking (Ghidra VT)
 

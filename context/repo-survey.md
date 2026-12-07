@@ -512,19 +512,30 @@ MAYBE (measurement named):
   natives found against `list_exports` on 3-5 Android `.so`.
 - Raw-firmware base-address search before import (revula idea, rbasefind-style): rank-1
   accuracy and time on raw images with known bases.
-- capa matches onto functions (revula runs the CLI only): backend VERIFIED 2026-12-07,
-  port next. flare-capa 10.0.0 (rules v10.0.0, py3.12 venv) `-b ghidra` on 12.2 / JDK 25
-  works through pyghidra's project API (`consume_program`), and its extractor reads the
-  program from `capa.features.extractors.ghidra.context.set_context(program, flat,
-  monitor)`, so it can run on a database we already have open. Rules matched, ghidra vs
-  vivisect: /bin/true 3 vs 3 (same); libsqlite3 10 vs 13, 9 shared; vivisect only:
-  modulo 256 via x86 asm, delay execution, get current PID on Linux, set file
-  attributes; ghidra only: authenticate HMAC. Time (own import and analysis included):
-  /bin/true 16 s vs 8 s, libsqlite3 111 s vs 228 s. Logs a non-fatal pyghidra
-  `AttributeError: Java slot is null` traceback.
-- Project checkpoints (ByteLand): `.rep` copy time against undo/re-import on a large project.
-- Change journal and per-op `expect` in batch (jaenster): two-writer sessions.
-- TOON output (jaenster): tokens against JSON on list pages.
+- capa matches onto functions (revula runs the CLI only): PORTED 2026-12-07 as
+  `find_capabilities` / `mark_capabilities` (optional extra `re-mcp-ghidra[capa]`).
+  flare-capa 10.0.0 (rules v10.0.0) runs its GhidraFeatureExtractor on the program we
+  already have open (`capa.features.extractors.ghidra.context.set_context(program,
+  flat, monitor)`). libsqlite3 on 12.2: capa's own `-b ghidra` matched 10 rules,
+  vivisect 13; the extractor on a program our server analyzed matched all 13 plus
+  `link function at runtime on Linux` and `authenticate HMAC` (the 4 misses were capa's
+  import/analysis: on ours `getpid@plt` resolves to `api(getpid)`). 85 s for 4100
+  functions, cached per revision. /bin/true: 3 vs 3. capa misses `call [GOT slot]`
+  imports (no-PLT ELF); our extractor subclass adds them: libsqlite3 24 rules.
+- Project checkpoints (ByteLand): PORTED 2026-12-07 as local Ghidra versioning, not a
+  `.rep` copy: `add_to_version_control` and `restore_version`, with the existing
+  `checkin_file` / `undo_checkout` / `get_version_history`. Measured on libsqlite3
+  (25 MB `.rep`): copy 0.24 s (ext4) / 0.61 s (9p); local checkin 0.21 s, undo
+  checkout 0.01 s, older version read-only 0.03 s (design.md "Local checkpoints").
+- Change journal and per-op `expect` in batch (jaenster): SKIPPED 2026-12-07. Their
+  journal (sequenced NDJSON of change records) feeds a live consumer, their
+  reconstruction daemon; `expect` lets a changeset fail only when its own targets
+  changed. Measured over every local Claude transcript (733 files): 368 ghidra MCP
+  calls, 23 writes, `if_revision` used 0 times, 0 TargetChanged results from a ghidra
+  call, no database written by two agents of one session. Whole-program `if_revision`
+  covers the case that does not occur.
+- TOON output (jaenster): SKIPPED 2026-12-07 by the user; the measurement needed exact
+  Claude token counts, which this machine cannot get.
 - `detect_table` (jaenster): SKIPPED 2026-12-07. libsqlite3 (12.2): 88 runs of 3+
   non-null pointers in data blocks; 36 hold only function pointers (551 slots).
   `analyze_vtable` read 35 of them whole: 24 exactly, 11 further than the run, across
