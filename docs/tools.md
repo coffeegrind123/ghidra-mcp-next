@@ -374,11 +374,13 @@ signature and documentation.
 | Tool | Listed | What it does |
 |---|---|---|
 | `add_to_repository` |  | Put the open program, with its analysis and annotations, under version control. |
-| `checkin_file` |  | Publish the checked-out program's changes as a new server version. |
+| `add_to_version_control` |  | Put the open program of a local project under the project's own version control. |
+| `checkin_file` |  | Record the checked-out program's changes as a new version. |
 | `checkout_file` |  | Check out the open versioned program so it can be changed and saved. |
 | `get_version_history` |  | List every server version of the open program, oldest first. |
 | `get_version_state` |  | Report the open program's version-control state. |
 | `list_checkouts` |  | List who has the open program checked out (all users). |
+| `restore_version` |  | Roll a locally versioned program back to an earlier version. |
 | `undo_checkout` |  | Discard the checkout and every change made since it. |
 
 ## xrefs

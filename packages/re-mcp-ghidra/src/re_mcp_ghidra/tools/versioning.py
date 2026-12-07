@@ -91,10 +91,16 @@ def _state() -> VersionState:
 def _require_versioned() -> None:
     if not session.domain_file.isVersioned():
         raise GhidraError(
-            "This program is not under version control. Open it from a Ghidra Server "
-            "with open_database(file_path='ghidra://host/repository/path').",
+            "This program is not under version control. For a local project use "
+            "add_to_version_control; for a shared one open it from a Ghidra Server with "
+            "open_database(file_path='ghidra://host/repository/path').",
             error_type="NotVersioned",
         )
+
+
+def _shared() -> bool:
+    """Whether the open program's project is bound to a Ghidra Server repository."""
+    return session.domain_file.getParent().getProjectData().getRepository() is not None
 
 
 def _checkin_handler(comment: str, keep_checked_out: bool):
@@ -180,7 +186,11 @@ def register(mcp: FastMCP) -> None:
             ),
         ] = True,
     ) -> VersionState:
-        """Publish the checked-out program's changes as a new server version.
+        """Record the checked-out program's changes as a new version.
+
+        On a Ghidra Server this publishes the version to others; on a local
+        project (add_to_version_control) it is a checkpoint that undo_checkout
+        returns to and restore_version can roll back to.
 
         Saves pending changes first. Use when a coherent piece of work is done so
         others see it. Returns the new version state (version == latest_version).
@@ -213,6 +223,88 @@ def register(mcp: FastMCP) -> None:
         if not df.isCheckedOut():
             return _state()
         session.reopen(lambda: df.undoCheckout(False))
+        return _state()
+
+    @mcp.tool(annotations=ANNO_MUTATE, tags={"versioning"})
+    @session.require_open
+    def add_to_version_control(
+        comment: Annotated[
+            str,
+            Field(description='Version 1 comment. Example: "analyzed, before renames"'),
+        ] = "initial version",
+    ) -> VersionState:
+        """Put the open program of a local project under the project's own version control.
+
+        Use for checkpoints without a Ghidra Server: checkin_file then records a
+        version (about 0.2 s on a 25 MB program), undo_checkout drops everything
+        since the last one, restore_version rolls back to an older one and
+        get_version_history lists them. Saves first, adds version 1 and keeps the
+        program checked out, so editing continues. A program from a server is
+        already versioned; add_to_repository shares a local one. Returns the
+        version state.
+        """
+        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
+
+        df = session.domain_file
+        if df.isVersioned():
+            return _state()
+        if _shared():
+            raise GhidraError(
+                "This project is bound to a Ghidra Server: use add_to_repository.",
+                error_type="InvalidArgument",
+            )
+        if session.program.isChanged():
+            session.save(comment)
+        df.addToVersionControl(comment, True, TaskMonitor.DUMMY)
+        session.reopen()
+        return _state()
+
+    @mcp.tool(annotations=ANNO_DESTRUCTIVE, tags={"versioning"})
+    @session.require_open
+    def restore_version(
+        version: Annotated[
+            int,
+            Field(
+                description=(
+                    "Version to return to (get_version_history lists them); every later "
+                    "version is deleted. Example: 2"
+                ),
+                ge=1,
+            ),
+        ],
+    ) -> VersionState:
+        """Roll a locally versioned program back to an earlier version.
+
+        DESTRUCTIVE: discards the checkout's changes (saved or not) and deletes
+        every version after the given one, then checks the program out again
+        at that version. Ghidra deletes only a file's latest version, so later
+        versions cannot be kept. Local projects only: on a Ghidra Server,
+        versions belong to everyone. To return to the latest version, use
+        undo_checkout. Returns the new version state.
+        """
+        from ghidra.util.task import TaskMonitor  # noqa: PLC0415
+
+        _require_versioned()
+        if _shared():
+            raise GhidraError(
+                "restore_version only works on a local project: server versions are shared.",
+                error_type="InvalidArgument",
+            )
+        df = session.domain_file
+        latest = int(df.getLatestVersion())
+        if version > latest:
+            raise GhidraError(
+                f"No version {version}: the latest is {latest}.", error_type="NotFound"
+            )
+
+        def roll_back():
+            if df.isCheckedOut():
+                df.undoCheckout(False)
+            for v in range(latest, version, -1):
+                df.delete(v)
+            df.checkout(False, TaskMonitor.DUMMY)
+
+        session.reopen(roll_back)
         return _state()
 
     @mcp.tool(annotations=ANNO_READ_ONLY, tags={"versioning"})

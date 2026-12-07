@@ -207,6 +207,8 @@ async def _scenario(work: Path) -> dict[str, Any]:
         out["edit"] = await call("batch", database=db, ops=[op], label="vc")
         out["checkin"] = await tool("checkin_file", comment="named via mcp")
         out["history"] = await tool("get_version_history")
+        out["restore_shared"] = await tool("restore_version", version=1)
+        out["add_vc_shared"] = await tool("add_to_version_control")
         discard = {**op, "params": {**op["params"], "new_name": "discarded"}}
         await call("batch", database=db, ops=[discard])
         out["undo_checkout"] = await tool("undo_checkout")
@@ -337,6 +339,13 @@ def test_checkin_creates_a_version(run):
     versions = run["history"]["versions"]
     assert [v["version"] for v in versions] == [1, 2]
     assert versions[-1]["comment"] == "named via mcp"
+
+
+def test_local_only_versioning_tools_on_a_server_program(run):
+    # Server versions are shared: restore_version refuses; the file is already versioned.
+    r = run["restore_shared"]
+    assert r["is_error"] and r["error_type"] == "InvalidArgument"
+    assert run["add_vc_shared"]["latest_version"] == 2
 
 
 def test_undo_checkout_discards_later_changes(run):

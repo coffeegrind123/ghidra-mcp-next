@@ -29,7 +29,10 @@ reduced to Ghidra only and rebuilt around transactions.
   projects, and programs on a Ghidra Server (`ghidra://host/repo/path`) with
   checkout, checkin, history and undo-checkout. It lists and creates server
   repositories, and `add_to_repository` puts a locally analyzed program (with
-  its annotations) under version control.
+  its annotations) under version control. Without a server,
+  `add_to_version_control` versions a program in its own local project:
+  `checkin_file` makes a checkpoint, `undo_checkout` returns to the last one and
+  `restore_version` rolls back to an older one.
 - **Scripts.** `run_ghidra_script` runs existing Java or Python GhidraScripts in
   one transaction.
 - **Documentation transfer.** `match_functions` pairs functions across two open

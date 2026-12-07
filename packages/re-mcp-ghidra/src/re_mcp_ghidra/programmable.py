@@ -74,6 +74,8 @@ NOT_IN_TRANSACTION = frozenset(
         "checkout_file",
         "checkin_file",
         "undo_checkout",
+        "add_to_version_control",
+        "restore_version",
         "add_to_repository",
         "_batch",
         "_execute",
