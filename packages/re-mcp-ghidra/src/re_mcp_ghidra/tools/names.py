@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
+    ANNO_DESTRUCTIVE,
     ANNO_MUTATE,
     ANNO_READ_ONLY,
     Address,
@@ -43,6 +44,73 @@ _SOURCES = {"USER_DEFINED": "user", "IMPORTED": "imported", "ANALYSIS": "analysi
 
 def _source(sym) -> str:
     return _SOURCES.get(str(sym.getSource()), "default")
+
+
+class DeleteNamespaceResult(BaseModel):
+    deleted: list[str] = Field(
+        description="Namespaces removed, full paths, the one named first, then empty "
+        "child namespaces, then empty parents."
+    )
+    moved: int = Field(description="Symbols moved to the parent namespace (move_to_parent).")
+    parent: str = Field(description="Full path of the parent namespace ('Global' at the top).")
+
+
+# Ghidra deletes a namespace's symbols with it, functions included (measured on 12.2:
+# deleting a namespace symbol removed the function, label and class inside it).
+_NAMESPACE_TYPES = ("NAMESPACE", "CLASS")
+_BLOCKERS_SHOWN = 10
+
+
+def _namespace(path: str):
+    from ghidra.app.util import NamespaceUtils  # noqa: PLC0415
+
+    program = session.program
+    bare = path.removeprefix("::").removeprefix("Global::")
+    if bare in ("", "Global"):
+        raise GhidraError("The global namespace cannot be deleted.", error_type="InvalidArgument")
+    found = NamespaceUtils.getNamespaceByPath(program, None, bare)
+    spaces = [] if found is None else list(found)
+    if not spaces:
+        raise GhidraError(
+            f"No namespace {path!r}. list_names shows namespaces in its namespace column.",
+            error_type="NotFound",
+        )
+    if len(spaces) > 1:
+        paths = ", ".join(str(n.getName(True)) for n in spaces)
+        raise GhidraError(f"{path!r} names several namespaces: {paths}.", error_type="Ambiguous")
+    ns = spaces[0]
+    kind = str(ns.getSymbol().getSymbolType())
+    if ns.isExternal() or kind.upper() not in _NAMESPACE_TYPES:
+        raise GhidraError(
+            f"{ns.getName(True)!r} is a {kind}, not a namespace or class; only those are "
+            "deleted (delete_function removes a function).",
+            error_type="InvalidArgument",
+        )
+    return ns
+
+
+def _children(ns) -> list:
+    return list(session.program.getSymbolTable().getChildren(ns.getSymbol()))
+
+
+def _blockers(ns) -> list:
+    """Symbols under *ns* that are not themselves empty namespaces."""
+    out = []
+    for child in _children(ns):
+        if str(child.getSymbolType()).upper() in _NAMESPACE_TYPES:
+            out.extend(_blockers(child.getObject()))
+        else:
+            out.append(child)
+    return out
+
+
+def _nested(ns) -> list[str]:
+    out = []
+    for child in _children(ns):
+        if str(child.getSymbolType()).upper() in _NAMESPACE_TYPES:
+            out.append(str(child.getName(True)))
+            out.extend(_nested(child.getObject()))
+    return out
 
 
 def register(mcp: FastMCP) -> None:
@@ -178,3 +246,73 @@ def register(mcp: FastMCP) -> None:
             old_name=old_name,
             new_name=new_name,
         )
+
+    @mcp.tool(annotations=ANNO_DESTRUCTIVE, tags={"names"})
+    @session.require_open
+    def delete_namespace(
+        namespace: Annotated[
+            str,
+            Field(
+                description="Namespace or class to remove, full '::' path. Example: 'net::proto'"
+            ),
+        ],
+        contents: Annotated[
+            Literal["refuse", "move_to_parent"],
+            Field(
+                description="What to do with symbols still inside: 'refuse' fails and lists "
+                "them; 'move_to_parent' moves them (functions, labels, nested namespaces) "
+                "up one level first. Example: 'refuse'"
+            ),
+        ] = "refuse",
+        empty_parents: Annotated[
+            bool,
+            Field(description="Also delete parent namespaces this leaves empty. Example: true"),
+        ] = False,
+    ) -> DeleteNamespaceResult:
+        """Delete a namespace or class, such as the empty shell left after moving symbols out.
+
+        Moving a symbol out with rename_symbol leaves its old namespace behind, empty.
+        Ghidra deletes whatever a namespace holds along with it, functions included, so
+        by default a namespace holding anything but empty namespaces is refused, naming
+        what blocks it; contents='move_to_parent' moves that up one level instead. The
+        global namespace and library (external) namespaces are refused. Returns
+        {deleted, moved, parent}.
+        """
+        ns = _namespace(namespace)
+        parent = ns.getParentNamespace()
+        parent_path = str(parent.getName(True))
+        moved = 0
+        if contents == "move_to_parent":
+            for child in _children(ns):
+                try:
+                    child.setNamespace(parent)
+                except Exception as e:
+                    raise GhidraError(
+                        f"Cannot move {child.getName(True)!r} to {parent.getName(True)!r}: "
+                        f"{e}. Nothing was changed.",
+                        error_type="NameConflict",
+                    ) from e
+                moved += 1
+        else:
+            blockers = _blockers(ns)
+            if blockers:
+                shown = ", ".join(
+                    f"{b.getName(True)} ({b.getSymbolType()})" for b in blockers[:_BLOCKERS_SHOWN]
+                )
+                more = len(blockers) - _BLOCKERS_SHOWN
+                raise GhidraError(
+                    f"{ns.getName(True)!r} still holds {len(blockers)} symbol(s): {shown}"
+                    + (f" and {more} more" if more > 0 else "")
+                    + ". Deleting it would delete them. Move them out (rename_symbol "
+                    "'::name'), or pass contents='move_to_parent'.",
+                    error_type="NotEmpty",
+                )
+
+        deleted = [str(ns.getName(True)), *_nested(ns)]
+        ns.getSymbol().delete()
+        while empty_parents and not parent.isGlobal() and not _children(parent):
+            above = parent.getParentNamespace()
+            deleted.append(str(parent.getName(True)))
+            parent.getSymbol().delete()
+            parent = above
+        return DeleteNamespaceResult(deleted=deleted, moved=moved, parent=parent_path)

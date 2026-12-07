@@ -1026,6 +1026,22 @@ async def _namespace_cases(rec: Recorder, db: str, target: str) -> dict[str, Any
     out["to_global_named_where"] = await where(addr)
     await rec.tool("rename_symbol", address=addr, new_name="::top::g3")
     out["rooted_nested_where"] = await where(addr)
+
+    # delete_namespace: an empty shell is left after a move; contents are refused or
+    # moved up, never deleted with it.
+    await rec.tool("rename_symbol", address=addr, new_name="Dz::Sub::v")
+    out["del_refused"] = await rec.tool("delete_namespace", namespace="Dz")
+    out["del_moved"] = await rec.tool(
+        "delete_namespace", namespace="Dz::Sub", contents="move_to_parent"
+    )
+    out["del_moved_where"] = await where(addr)
+    await rec.tool("rename_symbol", address=addr, new_name="Ez::Inner::w")
+    await rec.tool("rename_symbol", address=addr, new_name="::w")
+    out["del_empty"] = await rec.tool("delete_namespace", namespace="Ez::Inner", empty_parents=True)
+    out["del_dz"] = await rec.tool("delete_namespace", namespace="Dz", empty_parents=True)
+    out["del_gone"] = await rec.tool("delete_namespace", namespace="Dz")
+    out["del_global"] = await rec.tool("delete_namespace", namespace="Global")
+    out["del_after_where"] = await where(addr)
     return out
 
 
@@ -2466,6 +2482,21 @@ def test_a_rooted_name_moves_to_the_global_namespace(run):
     assert ns["to_global_where"] == ["g_top", "Global"], ns["to_global"]
     assert ns["to_global_named_where"] == ["g_top2", "Global"], ns["to_global_named"]
     assert ns["rooted_nested_where"] == ["g3", "top"]
+
+
+def test_delete_namespace(run):
+    ns = run["ns"]
+    refused = ns["del_refused"]
+    assert refused["is_error"] is True and refused["error_type"] == "NotEmpty", refused
+    assert "Dz::Sub::v" in refused["error"], refused
+    assert ns["del_moved"]["deleted"] == ["Dz::Sub"], ns["del_moved"]
+    assert ns["del_moved"]["moved"] == 1 and ns["del_moved"]["parent"] == "Dz"
+    assert ns["del_moved_where"] == ["v", "Dz"]
+    assert ns["del_empty"]["deleted"] == ["Ez::Inner", "Ez"], ns["del_empty"]
+    assert ns["del_dz"]["deleted"] == ["Dz"], ns["del_dz"]
+    assert ns["del_gone"]["error_type"] == "NotFound", ns["del_gone"]
+    assert ns["del_global"]["error_type"] == "InvalidArgument", ns["del_global"]
+    assert ns["del_after_where"] == ["w", "Global"]
 
 
 def test_x86_assembly_is_respelled(run):

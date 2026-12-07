@@ -258,6 +258,7 @@ signature and documentation.
 |---|---|---|
 | `create_label` |  | Add a label at an address, alongside any it already has. |
 | `delete_label` |  | Remove one label from an address (function names are refused). |
+| `delete_namespace` |  | Delete a namespace or class, such as the empty shell left after moving symbols out. |
 | `list_equates` |  | List the program's equates (named constants). |
 | `list_names` |  | List named locations: functions, labels, classes, imports and more. |
 | `remove_equate` |  | Show an operand's number again instead of its equate name. |

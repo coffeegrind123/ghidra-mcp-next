@@ -735,6 +735,29 @@ propagate_documentation) used KEEP_HANDLER and overwrote a target's own type tha
 transferred type used (`test_target_type_at_the_same_path_is_kept`); it now runs the
 keep rules above.
 
+## Namespaces (rename_symbol "::name", delete_namespace)
+
+Measured on 12.2 (2026-12-07, probes on the `gotcall` fixture):
+
+- `SymbolPath` strips a leading `Global::` (`Global::x` has no parent, name `x`) but
+  keeps a leading `::` as part of the first element (`::a::b` -> parent `::a`;
+  `::x` -> name `::x`, no parent). `set_symbol_name` used to call `setName` with the whole
+  string whenever there was no parent, so `::x` and `Global::x` became literal names
+  in the current namespace (`B::::foo`, `B::Global::foo`). It now strips a leading `::`
+  and moves a rooted name with no parent to the global namespace.
+- Moving a symbol out leaves its namespace behind: after `A::Inner::foo` became
+  `B::foo`, `A::Inner` stayed with 0 children and `A` with only `Inner`.
+- Deleting a namespace symbol deletes everything in it, recursively: a function
+  (function count 26 -> 25), a label and a nested class all went with it.
+
+So `delete_namespace` refuses by default when anything other than empty namespaces is
+inside, naming up to 10 blockers; `contents="move_to_parent"` moves the direct children
+(nested namespaces keep their contents) up one level first, and a name clash fails the
+whole call. `empty_parents` then removes ancestors left with no children. The global
+namespace, libraries, external namespaces and function namespaces are refused.
+jaenster's `force=true` deletes the contents instead; not ported, since that deletes
+functions.
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a

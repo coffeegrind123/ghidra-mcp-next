@@ -518,7 +518,10 @@ MAYBE (measurement named):
 - Change journal and per-op `expect` in batch (jaenster): two-writer sessions.
 - TOON output (jaenster): tokens against JSON on list pages.
 - `detect_table` (jaenster): does `analyze_vtable` already cover dispatch tables?
-- `delete_namespace` (jaenster): do empty namespaces linger after moves?
+- `delete_namespace` (jaenster): PORTED 2026-12-07. Empty namespaces do linger after
+  moves (measured on 12.2), and no tool could remove one. Ours refuses a non-empty
+  namespace or moves its contents up; deleting with contents deletes functions. The
+  probe also found that "::name" could not move a symbol back to global (fixed).
 - `add_external_function` (13bm): same decompiled result from existing type tools?
 - Durable `operation_id` receipts (mecha): only if workers restart mid-task.
 - OAuth 2.1 and upload slots (jaenster, ByteLand), ROP gadgets/checksec (13bm): only if
