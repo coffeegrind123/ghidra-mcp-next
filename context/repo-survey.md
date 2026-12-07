@@ -542,7 +542,10 @@ MAYBE (measurement named):
   DecompInterface; `decompile()` already covers that. Nothing costly is recomputed,
   and kept Java objects would go stale across undo.
 - Offline API-hash resolution over export names (MartijnvanPraag, via online HashDB):
-  agent calls and success with `execute` alone on an API-hashing sample.
+  SKIPPED 2026-12-07 (design.md "Offline API-hash resolution"). On the `apihash`
+  fixture (6 kernel32 APIs, ROR13 and FNV-1a, no imports), a fresh agent with the
+  Ghidra tools alone resolved 6/6 in 4 calls (2 `execute`). Ghidra's Windows type
+  archive gives 23,009 names offline but lacks wininet and ntdll `Nt*`.
 - Entropy map per block (MartijnvanPraag, wellingtonlee): SKIPPED 2026-12-07
   (design.md "Entropy map"). A UPX-packed bash shows itself in 3 existing calls
   (banner string, 3 functions, an all-zero RW segment). One `execute` maps the entropy

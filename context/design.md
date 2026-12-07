@@ -1047,6 +1047,28 @@ ath79 Archer C7 v2 squashfs factory image (16,252,928 bytes, sha256 3b39ec6d...)
 - Verdict: an entropy tool would save writing that one execute call. It would not
   find anything the existing tools miss, so SKIP.
 
+## Offline API-hash resolution (SKIPPED)
+
+Measured 2026-12-07. Sample: `tests/live/fixtures/apihash/apihash.exe`, a freestanding
+PE with no import table. It finds kernel32 through the PEB and resolves six exports
+by name hash: four by ROR13-add, two by FNV-1a 32. One of them, RtlMoveMemory, is not
+in Ghidra's Windows type archive. On a Windows host it prints "hi" and exits 0.
+
+- A fresh agent got only the Ghidra MCP tools: no source, no hints, no network. It
+  named all six (6/6 against truth.json, no wrong names) in 4 calls: open,
+  wait, and 2 `execute`. It rebuilt both hash functions from the disassembly, checked
+  them against published test values, guessed candidate names from each call's
+  arguments, and confirmed each name by an exact hash match.
+- Ghidra's `windows_vs12_64.gdt` holds 23,009 function definitions, an offline name
+  list `execute` can hash (3.7 s to read). It lacks wininet (`InternetOpenA`), ntdll
+  `Nt*` and `RtlMoveMemory`.
+- Limit of the measurement: this fixture calls every API with arguments that give
+  it away. A sample that hides its use would need a name list, and the archive covers
+  only part of the space. A dedicated tool would add only that list and the loop;
+  `execute` with the archive already has both.
+- Verdict: SKIP. Reopen it if a real sample resists `execute` (names missing from the
+  archive, or a hash that needs a module-name seed).
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a
