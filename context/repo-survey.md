@@ -512,8 +512,16 @@ MAYBE (measurement named):
   natives found against `list_exports` on 3-5 Android `.so`.
 - Raw-firmware base-address search before import (revula idea, rbasefind-style): rank-1
   accuracy and time on raw images with known bases.
-- capa matches onto functions (revula runs the CLI only): first verify capa's Ghidra
-  backend under pyghidra 12.
+- capa matches onto functions (revula runs the CLI only): backend VERIFIED 2026-12-07,
+  port next. flare-capa 10.0.0 (rules v10.0.0, py3.12 venv) `-b ghidra` on 12.2 / JDK 25
+  works through pyghidra's project API (`consume_program`), and its extractor reads the
+  program from `capa.features.extractors.ghidra.context.set_context(program, flat,
+  monitor)`, so it can run on a database we already have open. Rules matched, ghidra vs
+  vivisect: /bin/true 3 vs 3 (same); libsqlite3 10 vs 13, 9 shared; vivisect only:
+  modulo 256 via x86 asm, delay execution, get current PID on Linux, set file
+  attributes; ghidra only: authenticate HMAC. Time (own import and analysis included):
+  /bin/true 16 s vs 8 s, libsqlite3 111 s vs 228 s. Logs a non-fatal pyghidra
+  `AttributeError: Java slot is null` traceback.
 - Project checkpoints (ByteLand): `.rep` copy time against undo/re-import on a large project.
 - Change journal and per-op `expect` in batch (jaenster): two-writer sessions.
 - TOON output (jaenster): tokens against JSON on list pages.
