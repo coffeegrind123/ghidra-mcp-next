@@ -875,6 +875,56 @@ MicroPython 1.29 for STM32 0x08020000), and the OpenWrt 23.05.5 ath79 initramfs 
 - Read-only and stateless; reads one block (the largest initialized one by default),
   at most 512 MiB. Candidates carry the delta for `set_image_base`.
 
+## JNI natives (find_jni_natives, apply_jni_natives)
+
+Measured 2026-12-07 (12.2). Prebuilt Android libraries from Maven Central, truth
+from each project's source at the same tag: Conscrypt 2.5.3 (`sNativeCryptoMethods`,
+288), SQLCipher 4.6.1 (SQLiteConnection 30, SQLiteDebug 1, SQLiteGlobal 1), Yoga
+1.19.0 (`YGJNIVanilla` 92), fbjni 0.6.0 (3), and AndroidX sqlite-bundled 2.5.0 as a
+control that exports `Java_*` instead.
+
+- `list_exports`: 0 natives in every RegisterNatives library (only `JNI_OnLoad`);
+  20 in the control.
+- Scan: strings that parse as method descriptors (JVMS 4.3.3, NUL on both sides),
+  then pointer-sized words whose middle one is such a string, the one before a Java
+  identifier, the one after code (a function or an instruction). Found 288 (arm64),
+  288 (armv7), 32, 92, 3, every name the source registers and nothing else, in
+  0.01-0.4 s. fbjni's `makeNativeMethod` descriptors are compile-time constants, so
+  its arrays are static too.
+- Blocks are not filtered by permission. lld puts `.rodata` in the R+X segment and
+  Ghidra marks such blocks executable, so a scan of non-executable blocks found no
+  descriptor at all. The arrays live in `.data.rel.ro`; Ghidra has applied the
+  RELATIVE relocations, so the scan reads real pointers.
+- Arrays split where code refers to an entry: SQLiteConnection's 30 and
+  SQLiteDebug's 1 are adjacent and read as one array of 31 by stride alone.
+- Class per array: class-name strings ('a/b/C' or 'La/b/C;') used by the functions
+  that refer to the array. 6 of 9 arrays have exactly one. The two SQLCipher
+  registrations also look up other classes (3 and 2 candidates). The candidate whose
+  instruction is nearest one referring to the array was right for both, because
+  registration loads the class and the array together. 8 of 9 resolve. fbjni's
+  `NativeRunnable` registers through a template with no class string. `classes`
+  overrides per array.
+- armv7 Conscrypt: 39 of the 288 targets had no function (only Thumb instructions,
+  reached through the array alone). `apply_jni_natives` creates them. Thumb function
+  pointers have bit 0 set; the scan clears it.
+- Apply: `Java_<class>_<method>` mangled as the JNI spec says (`_1`, `_2`, `_3`,
+  `_0xxxx`; the long `__<args>` form when a name repeats in a class). The prototype
+  comes from the descriptor: `JNIEnv *env, jobject this_or_class`, then the arguments
+  in JNI types, which are created in `/jni` when absent. `JNIEnv` points to
+  `JNINativeInterface_`, whose 235 slots are named in the specification's order, so
+  decompiled code reads `(*env)->FindClass(...)`. Only names that are DEFAULT or
+  ANALYSIS are replaced.
+- Two bugs found by decompiling after apply:
+  - On 64-bit targets every decompile failed ("Field IsVirtualThread does not fit
+    in structure JNINativeInterface_"): a PointerDataType built without the
+    program's manager is 4 bytes. Every type is now built against the program's
+    manager with its pointer size.
+  - A function definition without a calling convention made the decompiler warn
+    "Unknown calling convention"; the compiler spec's default is set.
+
+  After the fixes: 120 decompiles across the three largest libraries, 0 failures,
+  0 warnings, and 47 already show `(*env)->` calls.
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a

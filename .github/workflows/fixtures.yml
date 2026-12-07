@@ -102,3 +102,27 @@ jobs:
         with:
           name: cryptotab-fixture
           path: tests/live/fixtures/cryptotab/cryptotab
+
+  jninatives:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build a JNI library that registers its natives (x86-64 and ARMv7 Thumb)
+        working-directory: tests/live/fixtures/jninatives
+        run: |
+          set -eux
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          command -v ld.lld || { sudo apt-get update && sudo apt-get install -y lld; }
+          FLAGS="-O1 -fPIC -shared -nostdlib -fuse-ld=lld -Wl,--build-id=none -fvisibility=hidden"
+          "$CC" $FLAGS -o jninatives_x64.so jninatives.c
+          "$CC" --target=armv7a-linux-gnueabihf -mthumb $FLAGS -o jninatives_thumb.so jninatives.c
+          for f in jninatives_x64.so jninatives_thumb.so; do
+            readelf -hW "$f" | grep -E 'Class|Machine'
+            readelf --dyn-syms -W "$f" | grep -E 'FUNC|OBJECT' || true
+            readelf -SW "$f" | grep -E 'data.rel.ro|rodata'
+          done
+          sha256sum *.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jninatives-fixture
+          path: tests/live/fixtures/jninatives/*.so

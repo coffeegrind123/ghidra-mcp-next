@@ -546,7 +546,12 @@ MAYBE (measurement named):
   SHA-512, ChaCha, Camellia and ARIA in mbedtls, and SHA-512, Keccak and Camellia in
   libcrypto (design.md "Crypto constants"). Fixture: `tests/live/fixtures/cryptotab`.
 - JNI RegisterNatives array resolution (kawaiidra's idea; their code does not do it):
-  natives found against `list_exports` on 3-5 Android `.so`.
+  PORTED 2026-12-07 as `find_jni_natives` / `apply_jni_natives`. On Conscrypt (arm64,
+  armv7), SQLCipher, Yoga and fbjni, `list_exports` showed 0 natives. The scan found
+  every method the sources register (288, 288, 32, 92, 3) and nothing else, and named
+  the class for 8 of 9 arrays. Apply also creates the 39 armv7 Conscrypt targets
+  Ghidra had no function for (design.md "JNI natives"). Fixture:
+  `tests/live/fixtures/jninatives`.
 - Raw-firmware base-address search before import (revula idea, rbasefind-style): PORTED
   2026-12-07 as `find_image_base`, which runs on a raw image opened with BinaryLoader,
   before analysis. 8 release images with known bases (6 MCU families, plus a big-endian

@@ -11,6 +11,7 @@ signature and documentation.
 
 | Tool | Listed | What it does |
 |---|---|---|
+| `apply_jni_natives` |  | Name and type every native method find_jni_natives finds, in one undo step. |
 | `configure_analyzer` |  | Turn an analyzer on or off and change its settings. |
 | `find_capabilities` |  | Run capa's rules on the open program: what each function does (ATT&CK, MBC). |
 | `find_code_gaps` |  | Find executable bytes that belong to no function (missed code). |
@@ -18,6 +19,7 @@ signature and documentation.
 | `find_decompiled_calls` |  | Find function call sites in the decompiled output. |
 | `find_function_candidates` |  | Find referenced code that is not inside any function (likely missed functions). |
 | `find_image_base` |  | Guess the load address of a raw image from pointers to its own strings. |
+| `find_jni_natives` |  | Find Java native methods registered with RegisterNatives (Android .so, JNI libs). |
 | `find_register_value` |  | Compute a register's constant value just before an instruction executes. |
 | `get_analysis_problems` |  | List analysis problems found by Ghidra (ERROR and WARNING bookmarks). |
 | `get_basic_blocks` |  | Get basic blocks of a function (CFG nodes with successor/predecessor lists). |
