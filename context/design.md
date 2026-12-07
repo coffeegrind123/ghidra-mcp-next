@@ -844,6 +844,37 @@ packages as truth: libcrypto 3.5.10 (6.5 MB), libmbedcrypto 3.6.6, zlib 1.3.1.
 - Read-only and stateless (the table index is a process-wide `functools.cache`), so it
   may run on the read lane.
 
+## Image base search (find_image_base)
+
+Measured 2026-12-07 (12.2). Eight release images with known load addresses: the UF2 or
+Intel HEX records carry them (CircuitPython 9.2.1 for SAMD21 0x2000, SAMD51 0x4000,
+nRF52840 0x26000, STM32F405 0x08000000, RP2040 0x10000000, i.MX RT 0x6000c000;
+MicroPython 1.29 for STM32 0x08020000), and the OpenWrt 23.05.5 ath79 initramfs kernel
+(big-endian MIPS, 22 MB after LZMA, 0x80060000 from the TP-Link header).
+
+- rbasefind's idea: for the right base B, many 32-bit words v satisfy v - B = offset
+  of a string start (a printable run of 10+ with a NUL before and after). Pointers and
+  string offsets are bucketed by value mod the alignment, so only pairs that can give
+  an aligned base vote. Without numpy that is what makes it fast enough in Python.
+- Accuracy: 8/8 at rank 1 with the right byte order. The wrong order's best has 8-20
+  votes, against 97-788, so `auto` tries both and keeps the stronger. Margins over the
+  runner-up were 2.5x-9.6x.
+- Bases off the alignment: every image cut by 0x200 (the base moves by 0x200) came
+  out wrong at alignment 0x1000, with a weak margin (60 vs 49, 234 vs 196). At 0x100
+  all 8 were right (0.1-0.9 s; MIPS 12 s with 1000 strings). At 4 they were right too,
+  but took 7-84 s, and 1423 s for MIPS. The default is 0x100.
+- Speed: cost is pointers x strings / alignment. With an even sample of 500 strings,
+  firmware takes 0.15-0.8 s and the 22 MB kernel 8 s (live: 0.36 s and 7.8 s).
+  Sampling down to 250 strings kept every answer right. The string regex checks the
+  NUL after the match: with the NUL in the pattern it backtracked over every
+  printable run (5.9 s vs 0.2 s on 22 MB).
+- Confidence rule: at least 10 votes and twice the runner-up's. On full and shifted
+  images, 16/16 were right and confident. Partial dumps (the first 256 KiB, where
+  firmware has few strings): 1 right, 7 not confident, none confidently wrong. 1 MiB
+  of random bytes: not confident.
+- Read-only and stateless; reads one block (the largest initialized one by default),
+  at most 512 MiB. Candidates carry the delta for `set_image_base`.
+
 ## Supervisor signals
 
 Measured on 12.2 with a real process group and stdin open (what Ctrl-C does in a

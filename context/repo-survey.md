@@ -547,8 +547,12 @@ MAYBE (measurement named):
   libcrypto (design.md "Crypto constants"). Fixture: `tests/live/fixtures/cryptotab`.
 - JNI RegisterNatives array resolution (kawaiidra's idea; their code does not do it):
   natives found against `list_exports` on 3-5 Android `.so`.
-- Raw-firmware base-address search before import (revula idea, rbasefind-style): rank-1
-  accuracy and time on raw images with known bases.
+- Raw-firmware base-address search before import (revula idea, rbasefind-style): PORTED
+  2026-12-07 as `find_image_base`, which runs on a raw image opened with BinaryLoader,
+  before analysis. 8 release images with known bases (6 MCU families, plus a big-endian
+  MIPS kernel), each also shifted by 0x200: 16/16 at rank 1 and confident, 0.15-0.8 s
+  per firmware, 8 s for 22 MB. Partial dumps come back not confident rather than
+  wrong (design.md "Image base search").
 - capa matches onto functions (revula runs the CLI only): PORTED 2026-12-07 as
   `find_capabilities` / `mark_capabilities` (optional extra `re-mcp-ghidra[capa]`).
   flare-capa 10.0.0 (rules v10.0.0) runs its GhidraFeatureExtractor on the program we

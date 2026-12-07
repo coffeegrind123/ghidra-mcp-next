@@ -17,6 +17,7 @@ signature and documentation.
 | `find_crypto_constants` |  | Find crypto and compression constant tables in initialized memory. |
 | `find_decompiled_calls` |  | Find function call sites in the decompiled output. |
 | `find_function_candidates` |  | Find referenced code that is not inside any function (likely missed functions). |
+| `find_image_base` |  | Guess the load address of a raw image from pointers to its own strings. |
 | `find_register_value` |  | Compute a register's constant value just before an instruction executes. |
 | `get_analysis_problems` |  | List analysis problems found by Ghidra (ERROR and WARNING bookmarks). |
 | `get_basic_blocks` |  | Get basic blocks of a function (CFG nodes with successor/predecessor lists). |
