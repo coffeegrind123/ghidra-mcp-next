@@ -974,6 +974,37 @@ return picks
 """
 
 
+# A plain function with a direct call to another plain function, neither in EXCLUDE.
+CALL_PAIR = """
+exclude = set(EXCLUDE)
+fm = program.getFunctionManager()
+def plain(f):
+    a = "0x%x" % f.getEntryPoint().getOffset()
+    body = f.getBody()
+    return (not f.isThunk() and not f.isExternal() and a.lower() not in exclude
+            and body.getNumAddressRanges() == 1 and 32 <= body.getNumAddresses() <= 400)
+for f in fm.getFunctions(True):
+    if not plain(f):
+        continue
+    for ins in program.getListing().getInstructions(f.getBody(), True):
+        if not ins.getFlowType().isCall():
+            continue
+        for to in ins.getFlows():
+            g = fm.getFunctionAt(to)
+            if g is None or g == f or not plain(g):
+                continue
+            return {"caller": "0x%x" % f.getEntryPoint().getOffset(),
+                    "caller_size": int(f.getBody().getNumAddresses()),
+                    "callee": "0x%x" % to.getOffset(),
+                    "callee_size": int(g.getBody().getNumAddresses())}
+return None
+"""
+
+INSTRUCTION_AT = """
+return program.getListing().getInstructionAt(toAddr(ADDR)) is not None
+"""
+
+
 async def _code_creation_cases(rec: Recorder, db: str, exclude: set[str]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     code = REBUILD_PICKS.replace("EXCLUDE", repr(sorted(e.lower() for e in exclude)))
@@ -988,6 +1019,23 @@ async def _code_creation_cases(rec: Recorder, db: str, exclude: set[str]) -> dic
     out["created"] = await rec.tool("create_function", address=first["address"])
     out["followed"] = await rec.tool("disassemble_at", address=second["address"], flow="follow")
     out["created_after_follow"] = await rec.tool("create_function", address=second["address"])
+
+    # create_function must disassemble only its own body, not the functions it calls.
+    taken = {*exclude, out["spare"], first["address"], second["address"]}
+    code = CALL_PAIR.replace("EXCLUDE", repr(sorted(e.lower() for e in taken)))
+    pair = (await rec("execute", database=db, read_only=True, code=code))["result"]
+    out["pair"] = pair
+    for addr, size in (
+        (pair["caller"], pair["caller_size"]),
+        (pair["callee"], pair["callee_size"]),
+    ):
+        await rec.tool("delete_function", address=addr)
+        await rec.tool("clear_code_units", address=addr, size=size)
+    out["pair_created"] = await rec.tool("create_function", address=pair["caller"])
+    code = INSTRUCTION_AT.replace("ADDR", repr(pair["callee"]))
+    out["pair_callee_code"] = (await rec("execute", database=db, read_only=True, code=code))[
+        "result"
+    ]
     return out
 
 
@@ -2453,6 +2501,16 @@ def test_create_function_disassembles_undefined_bytes(run):
     assert created["is_error"] is False, created
     assert created["size"] == first["size"], (created, first)
     assert created["disassembled"] > 0
+
+
+def test_create_function_does_not_disassemble_callees(run):
+    code = run["code"]
+    pair = code["pair"]
+    created = code["pair_created"]
+    assert created["is_error"] is False, created
+    assert created["size"] == pair["caller_size"], (created, pair)
+    assert created["disassembled"] == pair["caller_size"], (created, pair)
+    assert code["pair_callee_code"] is False, pair
 
 
 def test_disassemble_at_follows_flow(run):

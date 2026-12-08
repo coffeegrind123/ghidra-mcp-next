@@ -132,8 +132,9 @@ def register(mcp: FastMCP) -> None:
     ) -> CreateFunctionResult:
         """Define a function whose entry is the given address; Ghidra derives its body.
 
-        Undefined bytes at the entry are disassembled first, following the flow
-        (Ghidra's own command would make a one-byte function there). Use
+        Undefined bytes at the entry are disassembled first, along the function's own
+        branches and fall-through, not into the functions it calls (Ghidra's own
+        command would make a one-byte function there). Use
         disassemble_at to mark bytes as code without creating a function. Fails with
         CreateFailed when Ghidra cannot create one there. Returns the entry address,
         name, end (exclusive), size in bytes and disassembled.
@@ -150,7 +151,7 @@ def register(mcp: FastMCP) -> None:
             disassembled = 0
             if program.getListing().getInstructionAt(addr) is None:
                 try:
-                    disassembled = _disassemble(program, addr, follow=True)
+                    disassembled = _disassemble_body(program, addr)
                 except GhidraError:
                     program.endTransaction(tx_id, False)
                     raise
@@ -267,6 +268,52 @@ def register(mcp: FastMCP) -> None:
             size=size,
             status="ok",
         )
+
+
+# Cap on the instructions PseudoDisassembler walks for one function body.
+_MAX_BODY_INSTRUCTIONS = 1_000_000
+
+
+def _disassemble_body(program, addr) -> int:
+    """Disassemble only the flow of the function starting at *addr*; bytes disassembled.
+
+    DisassembleCommand follows calls too: on libjvm.so imported without analysis, one
+    create_function disassembled 2 MB of the program in 11 s. PseudoDisassembler's
+    followSubFlows walks branches and fall-through but not calls, and bounds the command.
+    """
+    from ghidra.app.cmd.disassemble import DisassembleCommand  # noqa: PLC0415
+    from ghidra.app.util import PseudoDisassembler  # noqa: PLC0415
+
+    body = PseudoDisassembler(program).followSubFlows(
+        addr, _MAX_BODY_INSTRUCTIONS, _follow_everything()
+    )
+    if body is None or body.isEmpty():
+        return _disassemble(program, addr, follow=False)
+    cmd = DisassembleCommand(addr, body, True)
+    if not cmd.applyTo(program, job_monitor()):
+        raise GhidraError(
+            f"Failed to disassemble at {format_address(addr.getOffset())}: {cmd.getStatusMsg()}",
+            error_type="CreateFailed",
+        )
+    done = cmd.getDisassembledAddressSet()
+    return int(done.getNumAddresses()) if done is not None else 0
+
+
+def _follow_everything():
+    """A PseudoFlowProcessor that keeps every instruction and follows every flow."""
+    from jpype import JImplements, JOverride  # noqa: PLC0415
+
+    @JImplements("ghidra.app.util.PseudoFlowProcessor")
+    class _All:
+        @JOverride
+        def process(self, instr):
+            return True
+
+        @JOverride
+        def followFlows(self, instr):
+            return True
+
+    return _All()
 
 
 def _disassemble(program, addr, follow: bool) -> int:

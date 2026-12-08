@@ -393,6 +393,20 @@ changed nothing, and still aborts one that changed something.
 create_function now disassembles following the flow when the entry has no instruction;
 `disassemble_at(flow="follow")` does the same without a function.
 
+That command also follows calls. On libjvm.so (30 MB, JDK 25) opened without
+auto-analysis, one create_function disassembled 1,979,490 bytes in 11 s for a
+1,148-byte function. create_function now bounds the command by the body
+`PseudoDisassembler.followSubFlows` finds (branches and fall-through, not calls; it
+needs a non-null `PseudoFlowProcessor`): the stripped copy gives 1,148 bytes in
+0.17 s, the same body. Live test: a caller and its callee cleared, then
+create_function on the caller leaves the callee undefined. `disassemble_at(flow=
+"follow")` keeps following calls, as Ghidra's Disassemble does.
+
+Targeted work without analysis (ioma8/ghidra-decompile-skill's method) needs nothing
+new: `open_database(run_auto_analysis=false)` on libjvm.so took 33-58 s (import), the
+loader made 53,194 functions from symbols, and decompile_function took 0.03-0.66 s
+each with no instruction yet in the listing.
+
 ## Names with a namespace path
 
 `Symbol.setName("net::parse")` stores the whole string as one name in the current
