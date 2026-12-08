@@ -24,7 +24,7 @@ struct JNINativeInterface_ {
     void *more[14];
     jobject (*NewGlobalRef)(JNIEnv *env, jobject obj); /* index 21 */
     void *more2[142];
-    jint (*GetStringUTFLength)(JNIEnv *env, jstring s); /* index 168 */
+    jint (*GetStringLength)(JNIEnv *env, jstring s); /* index 164 */
 };
 
 struct JNIInvokeInterface_;
@@ -47,7 +47,7 @@ EXPORT jlong Java_com_example_Counter_add(JNIEnv *env, jobject self, jlong a, jl
 
 EXPORT jint Java_com_example_Counter_find__ILjava_lang_String_2(
     JNIEnv *env, jobject self, jint from, jstring what) {
-    return from + (*env)->GetStringUTFLength(env, what);
+    return from + (*env)->GetStringLength(env, what);
 }
 
 EXPORT jint Java_com_example_Counter_find__J(JNIEnv *env, jobject self, jlong key) {
