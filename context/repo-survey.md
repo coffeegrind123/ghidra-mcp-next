@@ -733,8 +733,46 @@ OGhidra's pointer-table scan (Ghidra's Create Address Tables does more); OGhidra
 others' regex behaviour patterns (capa through `find_capabilities`); GhidraGPT, decyx
 (LLM front ends, nothing on the Ghidra side we lack).
 
-Leads for a later pass, from the awesome lists: Dryxio/reagent and Dryxio/ghidra-bridge
-(MIT; rebuild C/C++ and check it against the binary), JameZUK/Arkana (MIT, angr-based,
-a checklist for Phase 7), Karib0u/kernagent (Apache-2.0, archived; PyGhidra snapshot
-with capa), OwenPawl/cerberus-re-skill (Apache-2.0; Mach-O), google/bindiff (compare
-with `match_functions` on the libsqlite3 benchmark).
+### Awesome-list leads (surveyed 2026-12-08)
+
+Read by a read-only agent with the clones; report was in the session scratchpad.
+
+| Repo (licence) | SHA |
+|---|---|
+| Dryxio/reagent (MIT) | d12cea338c61898b06a86fe8adb25275fa9d5615 |
+| Dryxio/ghidra-bridge (MIT) | faaf05363796cbc43eac7924f3b6981cd5e40619 |
+| JameZUK/Arkana (MIT) | 2edd5b8125aeb65c218ad421cef0478b444c8b71 |
+| Karib0u/kernagent (Apache-2.0, archived) | 038040f698daed0269eb1f35e1b043c368c841ea |
+| OwenPawl/cerberus-re-skill (Apache-2.0) | 3116c94de17386d18367ed14e55dd2c7d1c7fe14 |
+| google/bindiff (Apache-2.0) | 1f0db7e6ed3087de66f327cd21c0c59d72f7fd05 |
+
+PORT:
+1. `emulate_function`: stack-passed arguments (refused today), preset global memory,
+   and a report of non-stack memory written (reagent validates rebuilt functions with
+   a Unicorn harness that does all three). Then a skill recipe: the original function
+   as the oracle for a rebuilt one.
+2. `match_functions` call-graph propagation outside Version Tracking (BinDiff
+   `differ.cc:219` reruns matchers on the unmatched callers/callees of matched pairs
+   until nothing new matches); ours propagates only in `vt`/`bsim`, which clear the
+   target's undo history. Accept on the liblzma / libsqlite3 matching harness.
+3. Refine ambiguous hash groups by the next key instead of dropping them
+   (`matching.py:131`); `match_functions` already reports the `ambiguous` count.
+4. Skill: TLS callbacks (Ghidra names them `tls_callback_N` and adds them as entry
+   points); Windows anti-debug / anti-VM API and PEB-read table (Arkana); an Apple
+   subsection (ObjC / Swift metadata analyzers and dyld-cache extract loaders ship in
+   12.2).
+
+MAYBE (measurement named in the report): reconstruction check by callee/string/constant
+sets; drcov coverage import; stack-string recovery against FLOSS; a control-flow-
+flattening dispatcher metric (OLLVM .so vs unflattened); a YARA extra (hits beyond capa,
+crypto constants, strings); Frida hooks from prototypes; `open_database` on a fat binary
+or one dylib of a dyld shared cache (no container-member path today); outlined-function
+helpers; arm64e `__auth_stubs`; a small-function bulk classifier; BinDiff call-sequence,
+MD-index, address-sequence and prime-signature matching.
+
+Claims that the code does not back: reagent's check against the binary is count-only
+(at least 3 fewer calls or 2 fewer branches); Arkana's API-hash scan reads only aligned
+words and its ROR13 skips the terminator (does not reopen our SKIP); Arkana's taint
+follows return values only; its flattening detector's state-variable signal is always
+true; kernagent's `r"se"` tags nearly every import "privilege"; cerberus attributes
+LLVM's `OUTLINED_FUNCTION_*` names to Ghidra.
