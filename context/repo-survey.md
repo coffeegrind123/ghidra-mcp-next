@@ -625,3 +625,111 @@ revula's non-Ghidra tools; the substring/regex malware heuristics everywhere (al
 rejected); emulation (bethington SKIP); suidpit, Dark-Night0, pr0cf5, ismaelcaraballo-afk,
 athukarad109, Bamimore-Tomi, TheStingR, streamerd, konekotech, patchvara (nothing beyond
 what we have, or their own infra).
+
+## Tier 3: skills, scripts and pipelines (surveyed 2026-12-08)
+
+ioma8 read inline; the rest by three read-only agents with the clones (claims about our
+code spot-checked: Phase 7 of the skill names none of `find_capabilities`,
+`find_crypto_constants`, `get_call_arguments`; `apply_jni_natives` walks
+RegisterNatives arrays only, `jni_natives_tools.py` `_apply`). Reports were in the
+session scratchpad. Read at:
+
+| Repo (licence) | SHA |
+|---|---|
+| ioma8/ghidra-decompile-skill (MIT) | 0a7ed092d2ce78d710d4f91a960c2d6a78ccf8d3 |
+| guanyue91141/GhidraMCP-AI-rename (GPL-3.0, ideas only) | bf591b526e44b5de2594c8c739bb2c17917ad86b |
+| HappyTotoro116/ghidra-llm-pipeline (Apache-2.0) | b2f1380bd9268b260c49932179b848e088725d25 |
+| pmbureau/ghidra-malware-skills (no licence, ideas only) | 6f7ecbcaecb13b3f5731915d624e146f59a3396c |
+| Maleick/ghidra-mcp-skill (no licence) | a2bbfe1769c8f18f47645a3ea1d06ad1ca94e435 |
+| Und3rf10w/ai-ghidra-tools (no licence, ideas only) | d8c31a00e52e01e4e6f2465b7a27bc4d1b52c627 |
+| index-login/MobileRE-Skill (MIT) | e87319f56e1e60b3cd31c3f663f25a672c1c5f56 |
+| Fausto-404/ai-mobile-reverse-skills (MIT) | 51fceafb06f742c17f4ed6f500f73e54fb9c9d8b |
+| alexbevi/ghidra-manager (MIT) | c759cbe796e9e138e95a1d1af254d3b20f0d4034 |
+| felipe-dos-santos81/ghidra-bundle (MIT) | 9269bd9c3be95b47dbfa42922b2070d60839a922 |
+| cycloarcane/ghidra-mcp-setup | c005c60902dc14239bf0e08683a91c0fd1a84ca0 |
+| biniamf/ai-reverse-engineering (no licence) | 741520f4756f0e0758eba0faa0cd12a58220deca |
+| llnl/OGhidra | 00b70479901535c8e53b83bf4ecdf511961a99bc |
+| weirdmachine64/GhidraGPT (Apache-2.0) | 364e3f51e97736bea752132a2db06f8c7a6a10e4 |
+| philsajdak/decyx (MIT) | 54ec11d361625683fa00f26e841747450d944c89 |
+| pandaadir05/re-architect (MIT) | 9fa2be7b3fe638c87a4f7686996a211c8e7b4aa3 |
+
+PORT:
+1. ioma8's method (import with no analysis, decompile exact addresses) works as is;
+   measuring it found that `create_function` on undefined bytes disassembled through
+   every call: 1,979,490 bytes in 11 s on libjvm.so for a 1,148-byte function. FIXED
+   2026-12-08: bounded to the function's own flow, 1,148 bytes in 0.17 s (design.md
+   "Code creation").
+2. Exported `Java_*` functions and `JNI_OnLoad` / `JNI_OnUnload` get no JNI types, and
+   there is no `JavaVM` type (MobileRE `so_make_jni_structs.java` has the layout; its
+   `so_apply_jni_types.java` matches parameter names containing "env", not what its
+   header claims). PORTED 2026-12-08 as `apply_jni_natives(exports=true)`: JNA's
+   libjnidispatch, raw JNI table calls 215 -> 0 (arm64) and 213 -> 0 (x86-64), 205 /
+   202 calls by slot name (design.md "Libraries linked by name").
+3. Skill text, Phase 7: name the triage tools we have (`find_capabilities`,
+   `mark_capabilities`, `find_crypto_constants`, `get_call_arguments`,
+   `find_register_value`); ordered steps with a check each, findings as bookmarks
+   (pmbureau); packing signs and embedded-header search (Und3rf10w); "is the blob
+   reachable" before decrypting, stock installers before unpacking, caller-side
+   argument checks, stack-string order by offset, several XOR keys, Go reachability,
+   MinGW/Cygwin `main` (pmbureau); write recovered strings in place with
+   `patch_bytes` + `create_string` in one batch; crypto-finding checklist and native
+   anti-debug strings (Fausto-404).
+4. Skill text, vulnerability triage from dangerous calls back to input: sink table,
+   constant size/format argument at each call site (`get_call_arguments`), signed vs
+   unsigned compares and truncation in the assembly (Und3rf10w).
+5. Skill text, Android `.so`: `Java_*` exports, then find/apply_jni_natives; read
+   `.init_array` / `DT_INIT` before `JNI_OnLoad`; an init or table pointer can land
+   inside a function; `svc #0` with `find_register_value(x8)`; AArch64 prologues
+   (`stp x29,x30`, `bti c`, `paciasp`) in the Phase 5 scanner; under control-flow
+   flattening do not infer parameters from live-in registers (MobileRE).
+6. Skill text, false non-returning functions clearing the code after a call
+   (ghidra-manager), and handler tables of {name, function pointer} as a source of
+   missed functions.
+7. Skill recipe: compare chains (a function calling a string compare and referencing
+   3+ strings is a parser or dispatcher), with the compare function found by import or
+   Function ID, not by name (HappyTotoro matches `cmp` in callee names).
+
+Items 3-7 written into the ghidra-re skill 2026-12-08: Phase 7 rewritten,
+`reference/security-analysis.md` (malware steps, vulnerability triage, Android
+`.so`), gotchas "Wrongly non-returning callees", AArch64 prologues and handler
+tables in orphaned-code-discovery.md, the naming-evidence table in
+function-documentation.md.
+
+MAYBE (measurement named):
+- Function emulation (Und3rf10w `emulate_function.py` stops at the first call and sets
+  up no stack; pmbureau's Unicorn harness is PE only): PORTED 2026-12-08 as
+  `emulate_function`. The `execute` recipe on zlib crc32/adler32 (x86-64 and arm64) was
+  about 50 lines with four traps (PLT stub by name, x8 first in AArch64's input list,
+  no return-address storage on AArch64, BigInteger registers); the tool matches
+  Python's zlib on both (design.md "Function emulation").
+- `create_function` at a table-referenced address inside another body (MobileRE: it
+  succeeds and truncates the parent; our skill's error table says skip): try on an
+  AArch64 `.so`.
+- Forged `.dynsym` section size in a dumped `.so`: does Ghidra still find symbols
+  through `PT_DYNAMIC`?
+- `loader_options={"Image Base": "0"}` on a `.so`, so addresses match Frida offsets.
+- AArch64 `adrp`/`add` string references Ghidra misses: strings `search_bytes` finds
+  with no xref, on an obfuscated `.so`.
+- String pointer tables and globals read at several widths (HappyTotoro): count the
+  ones `list_defined_data` and Phase 4 do not already show.
+- CRT and library code in `score_documentation`'s top 50 on a static binary.
+- Attack-surface ranking by sinks with non-constant size arguments (biniamf; their
+  scoring runs in an unpublished Docker image): do known CVE functions in an old
+  busybox or dropbear reach the top 20?
+- Data type diff between builds (re-architect): struct layout changes between two
+  libsqlite3 debug builds.
+
+SKIP: ioma8's 22 scripts (target-specific, AArch64 constants, and every one has a tool:
+`decompile_function`, `analyze_vtable`, `find_constant_uses`, `search_bytes`,
+`get_xrefs_to`, `find_vtable_callers`); guanyue's bulk AI rename (weaker than Phase 3;
+its `脚本/1.py` uninstalls every pip package but four); Maleick (a Docker CLI for
+bethington's REST server); the install bundles (our README has the JDK pairs);
+OGhidra's pointer-table scan (Ghidra's Create Address Tables does more); OGhidra's and
+others' regex behaviour patterns (capa through `find_capabilities`); GhidraGPT, decyx
+(LLM front ends, nothing on the Ghidra side we lack).
+
+Leads for a later pass, from the awesome lists: Dryxio/reagent and Dryxio/ghidra-bridge
+(MIT; rebuild C/C++ and check it against the binary), JameZUK/Arkana (MIT, angr-based,
+a checklist for Phase 7), Karib0u/kernagent (Apache-2.0, archived; PyGhidra snapshot
+with capa), OwenPawl/cerberus-re-skill (Apache-2.0; Mach-O), google/bindiff (compare
+with `match_functions` on the libsqlite3 benchmark).
