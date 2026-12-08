@@ -13,6 +13,7 @@ signature and documentation.
 |---|---|---|
 | `apply_jni_natives` |  | Name and type every native method find_jni_natives finds, in one undo step. |
 | `configure_analyzer` |  | Turn an analyzer on or off and change its settings. |
+| `emulate_function` |  | Run one function in Ghidra's p-code emulator and return what it computed. |
 | `find_capabilities` |  | Run capa's rules on the open program: what each function does (ATT&CK, MBC). |
 | `find_code_gaps` |  | Find executable bytes that belong to no function (missed code). |
 | `find_crypto_constants` |  | Find crypto and compression constant tables in initialized memory. |

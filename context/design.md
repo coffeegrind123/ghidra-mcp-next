@@ -988,6 +988,41 @@ indirection more than jni.h (`(*vm)->functions->GetEnv`), so its env local is no
 there; `fixtures/jniexports` has jni.h's layout (exports, both forms, an escaped `_1`,
 GetEnv and AttachCurrentThread). Harness: `context/measure/jniexports/measure.py`.
 
+## Function emulation (emulate_function)
+
+Ported 2026-12-08 from the Tier 3 survey's MAYBE (Und3rf10w's `emulate_function.py`
+stops at the first call and sets up no stack; pmbureau's Unicorn harness is PE only).
+The decision was "a tool only if the `execute` recipe is long". Written in `execute`
+with Ghidra's `EmulatorHelper`, a recipe that runs zlib 1.2.13's `crc32` / `adler32`
+(Debian, x86-64 and arm64) came to about 50 lines and took four tries, each a trap:
+
+- `getFunctions` yields the PLT stub first; it shares the name and jumps through an
+  unfilled GOT slot (PC 0).
+- `getPotentialInputRegisterStorage` on AArch64 starts with `x8`, the indirect-result
+  register, then `q0..q7`: argument 0 went to x8. `getStorageLocations(program,
+  types, false)` gives the real order.
+- AArch64's calling convention has no return-address storage (`getReturnAddress()` is
+  null); the return address goes in `x30`.
+- `readRegister` returns a `java.math.BigInteger`, which Python's `int()` refuses.
+
+The tool: integer arguments, or buffers (`hex` / `text`, `size`) placed at emulator-only
+addresses and read back after the run; pointer-sized argument types (an 8-byte type on
+ARMv7 takes a register pair and pushed the third argument to the stack); calls into
+thunks, imports or unmapped memory return 0 at once and are listed; internal calls
+are followed; `max_steps`. It stops *before* the outermost return rather than running
+it into a sentinel: on ARMv7 Thumb, `bx lr` to the sentinel faulted inside the
+emulator ("emulator is not STOPPED", state FAULT, with the Thumb bit set or not).
+Call depth decides which return is outermost; a return with a delay slot runs (its
+slot can set the result), ending at the sentinel. Read-only: the emulator has its own
+memory state.
+
+Measured through the tool (12.2): crc32_z, adler32_z and compressBound on both zlib
+builds return what Python's zlib computes (0xA177CD94, 0x579007FA, 0x3F5) in 5-172
+steps, no stubbed calls. Live test (`test_emulate_live.py`): gotcall's `main` follows
+two internal calls, stubs `getenv` and `strtol` (GOT slots) and returns 1; cryptotab's
+`use_sbox(1)` reads the program's S-box (0x7C); the ARMv7 Thumb JNI fixture's
+`scale(I)J` returns 42 for 14. Harness: `context/measure/emulate/`.
+
 ## Function ID and a BSim corpus (apply_function_id; corpus SKIPPED)
 
 Measured 2026-12-07 (12.2). Debian amd64 libsqlite3-0 3.34.1-3, 3.40.1-2+deb12u2,
