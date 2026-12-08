@@ -1024,6 +1024,19 @@ strings referenced 31 / 9, calls + strings 38 / 9, (calls + strings) / (1 + call
 47 / 6. Calls made is the steadiest; ties now sort by it, then address. Through the
 tool, busybox: 39 of the top 50 its own. Harness: `context/measure/tier3/crt_*.py`.
 
+## Tier 3 MAYBEs measured and dropped (2026-12-08)
+
+- `loader_options={"Image Base": "0"}` on a `.so` works as is (zlib arm64: base 0,
+  same 93 entry points and 232 functions): a skill line, no code.
+- AArch64 `adrp`/`add` string references Ghidra misses: of strings with no xref,
+  0 / 151 (zlib arm64) and 1 / 420 (JNA libjnidispatch arm64) are computed by an
+  adrp/add pair; the same scan finds 31 and 268 of the referenced ones (control).
+  Not measured on an obfuscated library (no sample).
+- Untyped string-pointer tables (runs of 3+ pointers to string starts): every real
+  one in zlib (both) and libjnidispatch is typed already; one false run in `.dynamic`.
+- Globals read at several widths: 3 / 74 (zlib x86-64) and 1 / 216 (libjnidispatch),
+  byte tables read by SIMD and one word read as 4 and 8: no hidden structs.
+
 ## Function emulation (emulate_function)
 
 Ported 2026-12-08 from the Tier 3 survey's MAYBE (Und3rf10w's `emulate_function.py`

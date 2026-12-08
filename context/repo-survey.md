@@ -703,16 +703,20 @@ MAYBE (measurement named):
   no return-address storage on AArch64, BigInteger registers); the tool matches
   Python's zlib on both (design.md "Function emulation").
 - `create_function` at a table-referenced address inside another body (MobileRE: it
-  succeeds and truncates the parent; our skill's error table says skip): try on an
-  AArch64 `.so`.
-- Forged `.dynsym` section size in a dumped `.so`: does Ghidra still find symbols
-  through `PT_DYNAMIC`?
-- `loader_options={"Image Base": "0"}` on a `.so`, so addresses match Frida offsets.
-- AArch64 `adrp`/`add` string references Ghidra misses: strings `search_bytes` finds
-  with no xref, on an obfuscated `.so`.
-- String pointer tables and globals read at several widths (HappyTotoro): count the
-  ones `list_defined_data` and Phase 4 do not already show.
-- CRT and library code in `score_documentation`'s top 50 on a static binary.
+  succeeds and truncates the parent; our skill's error table says skip): PORTED
+  2026-12-08. It succeeds silently (zlib arm64: parent 1,476 -> 1,400 bytes); the
+  result now has `split_from`, and the skill row is fixed.
+- Forged `.dynsym` section size in a dumped `.so`: PORTED 2026-12-08. It does not
+  (93 -> 4 entry points); open_database warns, from the file's hash table.
+- `loader_options={"Image Base": "0"}` on a `.so`: works as is; skill line.
+- AArch64 `adrp`/`add` string references Ghidra misses: SKIPPED 2026-12-08 (0 / 151
+  and 1 / 420 on two arm64 libraries; no obfuscated sample).
+- String pointer tables and globals read at several widths (HappyTotoro): SKIPPED
+  2026-12-08 (tables all typed already; 3 / 74 and 1 / 216 multi-width globals, none
+  a hidden struct).
+- CRT and library code in `score_documentation`'s top 50 on a static binary: FIXED
+  2026-12-08. Stripped static busybox: 0 own in the top 50 (address order of equal
+  scores); ties now go to functions that call more: 39.
 - Attack-surface ranking by sinks with non-constant size arguments (biniamf; their
   scoring runs in an unpublished Docker image): do known CVE functions in an old
   busybox or dropbear reach the top 20?
