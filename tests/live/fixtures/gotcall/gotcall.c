@@ -6,6 +6,7 @@
  *   got_direct  call *getenv@GOTPCREL(%rip)         the call reads the slot
  *   got_loaded  mov strtol@GOTPCREL(%rip),%rax ...  the slot is read first,
  *               call *%rax                          the call comes later
+ *   got_twice   mov atoi@GOTPCREL(%rip),%rbx; call *%rbx twice: one read, two calls
  */
 #include <stdlib.h>
 
@@ -32,12 +33,27 @@ __asm__(
     "  add $8,%rsp\n"
     "  ret\n"
     ".size got_loaded,.-got_loaded\n"
+    ".globl got_twice\n"
+    ".type got_twice,@function\n"
+    "got_twice:\n"
+    "  push %rbx\n"
+    "  mov atoi@GOTPCREL(%rip),%rbx\n"
+    "  lea .Lseven(%rip),%rdi\n"
+    "  call *%rbx\n"
+    "  lea .Lnine(%rip),%rdi\n"
+    "  call *%rbx\n"
+    "  pop %rbx\n"
+    "  ret\n"
+    ".size got_twice,.-got_twice\n"
     ".section .rodata\n"
     ".Lhome: .asciz \"GOTCALL_HOME\"\n"
     ".Lnum: .asciz \"2a\"\n"
+    ".Lseven: .asciz \"7\"\n"
+    ".Lnine: .asciz \"9\"\n"
     ".text\n");
 
 char *got_direct(void);
 long got_loaded(void);
+int got_twice(void);
 
 int main(void) { return got_direct() == NULL && got_loaded() == 42 ? 0 : 1; }

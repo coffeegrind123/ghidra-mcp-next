@@ -78,7 +78,7 @@ jobs:
           gcc -O1 -fno-plt -fPIE -pie -Wa,-mrelax-relocations=no -Wl,--build-id=none \
             -Wl,-z,now -o gotcall gotcall.c
           ./gotcall
-          objdump -d --no-show-raw-insn gotcall | sed -n '/<got_direct>:/,/^$/p;/<got_loaded>:/,/^$/p'
+          objdump -d --no-show-raw-insn gotcall | sed -n '/<got_direct>:/,/^$/p;/<got_loaded>:/,/^$/p;/<got_twice>:/,/^$/p'
           readelf -SW gotcall | grep -E 'plt|got'
           sha256sum gotcall
       - uses: actions/upload-artifact@v4
