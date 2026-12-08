@@ -227,6 +227,12 @@ def _one_site_per_call(program, sites: list) -> list:
                     drop.add(i)
                     via[j] = "pointer"
                 break
+    # A call through a register (call rbx) is a pointer call even when analysis put a
+    # reference to the import's stub on it: got_twice's second call read "thunk".
+    for i, (ref, _) in enumerate(sites):
+        insn = listing.getInstructionAt(ref.getFromAddress())
+        if insn is not None and insn.getFlowType().isCall() and insn.getFlowType().isComputed():
+            via[i] = "pointer"
     return [(ref, via[i]) for i, (ref, _) in enumerate(sites) if i not in drop]
 
 
