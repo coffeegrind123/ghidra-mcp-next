@@ -82,7 +82,7 @@ signature and documentation.
 |---|---|---|
 | `list_data_by_xrefs` |  | Rank globals and other data by how often code and data reference them. |
 | `list_defined_data` |  | List defined data items: globals, tables, pointers, structures in memory. |
-| `list_memory_blocks` |  | List all memory memory_blocks/blocks. |
+| `list_memory_blocks` |  | List the program's memory blocks (ELF/PE sections and segments, overlays). |
 | `read_bytes` |  | Read raw bytes from program memory starting at an address. |
 | `read_data_value` |  | Read a defined data item's value as a typed tree. |
 

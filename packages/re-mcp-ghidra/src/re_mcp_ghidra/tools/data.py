@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Data and memory tools — read bytes, memory_blocks, etc."""
+"""Data and memory tools — read bytes, memory blocks, etc."""
 
 from __future__ import annotations
 
@@ -99,7 +99,13 @@ def register(mcp: FastMCP) -> None:
         offset: Offset = 0,
         limit: Limit = 100,
     ) -> dict:
-        """List all memory memory_blocks/blocks."""
+        """List the program's memory blocks (ELF/PE sections and segments, overlays).
+
+        Use to see the program's layout: where code, data and BSS sit, which blocks
+        are writable or executable, and which hold bytes (initialized) rather than
+        reserved space. Returns {items: [{name, start, end, size, permissions,
+        type, initialized, volatile}], total, offset, limit, has_more}.
+        """
         program = session.program
         mem = program.getMemory()
         blocks = list(mem.getBlocks())

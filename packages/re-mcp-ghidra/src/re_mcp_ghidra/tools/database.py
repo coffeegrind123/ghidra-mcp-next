@@ -23,7 +23,7 @@ class OpenDatabaseResult(BaseModel):
     bitness: int = Field(description="Address size in bits.")
     file_type: str = Field(description="File format.")
     function_count: int = Field(description="Number of functions.")
-    memory_block_count: int = Field(description="Number of memory memory_blocks.")
+    memory_block_count: int = Field(description="Number of memory blocks.")
     capabilities: dict[str, bool] = Field(description="Available capabilities.")
     analyzed: bool = Field(
         description="Auto-analysis ran to completion (false after a deadline stopped it)."
