@@ -113,6 +113,29 @@ def _file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
+# Larger files are not read for the .dynsym check (it needs the whole file).
+_DYNSYM_CHECK_MAX = 512 << 20
+
+
+def _warn_if_hidden_symbols(path: str, warnings: list[str]) -> None:
+    """Warn when an ELF's .dynsym section header hides symbols the hash table has."""
+    from re_mcp_ghidra import elf_dynsym  # noqa: PLC0415
+
+    try:
+        if os.path.getsize(path) > _DYNSYM_CHECK_MAX:
+            return
+        with open(path, "rb") as fh:
+            if fh.read(4) != b"\x7fELF":
+                return
+            fh.seek(0)
+            data = fh.read()
+    except OSError:
+        return
+    message = elf_dynsym.warning(data)
+    if message:
+        warnings.append(message)
+
+
 def _warn_if_changed(path: str, prog, warnings: list[str]) -> None:
     """Warn when the file on disk is not the one the project's program was imported from.
 
@@ -605,6 +628,7 @@ class Session:
             prog, consumer = pyghidra.consume_program(project, program_path)
             if reopened:
                 _warn_if_changed(path, prog, warnings)
+            _warn_if_hidden_symbols(path, warnings)
         except Exception:
             _close_project(project)
             raise

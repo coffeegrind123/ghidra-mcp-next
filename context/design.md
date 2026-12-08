@@ -997,6 +997,17 @@ our skill said "fails: skip"): create_function at a basic block in the middle of
 address was inside (`split_from`) and its size afterwards. Live test: a mid-function
 block of the sample, then undo.
 
+## Hidden dynamic symbols (open_database warning)
+
+Ghidra's ELF loader reads dynamic symbols through the `.dynsym` section header. With
+that header's size cut from 128 entries to 3 in a copy of zlib arm64 (what hardened
+Android libraries do; the dynamic hash table still covers all 128): 4 entry points
+instead of 93, 60 named functions instead of 164. `elf_dynsym` (pure) compares the
+section's count with DT_HASH's nchain or DT_GNU_HASH's last chain, from the file's
+bytes; open_database warns with the fix (sh_size in a copy). Unit tests: the four
+committed ELF fixtures (ELF32/64, both hash kinds) are clean, and each forged to one
+entry is caught with the right count. libjvm.so: clean.
+
 ## Function emulation (emulate_function)
 
 Ported 2026-12-08 from the Tier 3 survey's MAYBE (Und3rf10w's `emulate_function.py`
