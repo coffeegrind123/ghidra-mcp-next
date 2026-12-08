@@ -123,6 +123,7 @@ async def _scenario(work: Path) -> dict[str, Any]:
         await _open(rec, got)
         out["args_got_direct"] = await rec.tool("get_call_arguments", function="getenv")
         out["args_got_loaded"] = await rec.tool("get_call_arguments", function="strtol")
+        out["args_got_twice"] = await rec.tool("get_call_arguments", function="atoi")
         return out
 
 
@@ -266,3 +267,17 @@ def test_call_arguments_slot_loaded_then_called_is_one_site(run):
     assert (site["caller"], site["via"]) == ("got_loaded", "pointer"), site
     kinds = [(a["kind"], a.get("string") or a["value"]) for a in site["args"]]
     assert kinds == [("string", "2a"), ("constant", 0), ("constant", 16)], site
+
+
+def test_call_arguments_one_slot_load_called_twice_is_two_sites(run):
+    # mov rbx,[atoi slot] once, then call rbx with "7" and with "9".
+    got = run["args_got_twice"]
+    assert not got["is_error"], got
+    calls = [
+        [a.get("string") for a in item["args"]]
+        for item in got["items"]
+        if item["caller"] == "got_twice"
+    ]
+    assert sorted(calls) == [["7"], ["9"]], got["items"]
+    # Both go through the register loaded from the slot.
+    assert {i["via"] for i in got["items"] if i["caller"] == "got_twice"} == {"pointer"}
