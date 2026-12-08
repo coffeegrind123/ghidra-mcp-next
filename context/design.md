@@ -1030,6 +1030,17 @@ strings referenced 31 / 9, calls + strings 38 / 9, (calls + strings) / (1 + call
 47 / 6. Calls made is the steadiest; ties now sort by it, then address. Through the
 tool, busybox: 39 of the top 50 its own. Harness: `context/measure/tier3/crt_*.py`.
 
+## Run-to-run analysis noise (re-measured 2026-12-08)
+
+The change-impact measurement (repo-survey.md, C64 `change_impact`) saw two
+auto-analyses of one libsqlite3 disagree in the same 25 functions (switch labels,
+`code_r0x` vs `LAB_` targets, one parameter type) on a 4,178-function program. Not
+reproduced on Debian libsqlite3-0 3.46.1-7+deb13u2 stripped (12.2, the server with
+FDE restoration): two fresh analyses agree on all 2,765 functions in instructions,
+labels, references, signatures and decompiled C. Harness:
+`context/measure/findings/noise.py` (execute writes its dump to a file: a result that
+size is cut by execute's truncation, which first showed 226 then 463 functions).
+
 ## Tier 3 MAYBEs measured and dropped (2026-12-08)
 
 - `loader_options={"Image Base": "0"}` on a `.so` works as is (zlib arm64: base 0,
