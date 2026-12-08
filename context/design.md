@@ -245,6 +245,12 @@ so nothing is created there. On by default; `GHIDRA_MCP_RESTORE_FDE_FUNCTIONS=0`
 off. `wait_for_analysis` reports `restored_functions`. Not on the selected-analyzer path.
 `tests/live/test_fde_functions_live.py` (system libz: 4 orphans on 12.2 before).
 
+Checked 2026-12-08 against debug symbols (Debian libsqlite3-0 3.46.1-7+deb13u2,
+12.2): plain pyghidra analysis 2,187 functions (1,784 of 10+ instructions), our server
+2,765 (2,233). All 578 extra are real function starts in the dbgsym (449 of 10+
+instructions); one is a `.cold` part. Plain finds none the server lacks. This is the
+2,233 vs 1,784 `export_function_signatures` gap noted 2026-12-07: the server is right.
+
 ## Parallel decompiles
 
 `decompile_functions` and `search_decompiled` decompile through
