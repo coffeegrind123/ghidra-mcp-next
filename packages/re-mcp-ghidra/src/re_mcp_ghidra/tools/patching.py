@@ -51,6 +51,14 @@ class CreateFunctionResult(BaseModel):
         default=0,
         description="Bytes disassembled first because the entry had no instruction.",
     )
+    split_from: str | None = Field(
+        default=None,
+        description="Function whose body held the address and lost that code to the new "
+        "one (undo reverts), else null.",
+    )
+    split_from_size: int | None = Field(
+        default=None, description="That function's size in bytes after the split."
+    )
 
 
 class MakeCodeResult(BaseModel):
@@ -136,13 +144,20 @@ def register(mcp: FastMCP) -> None:
         branches and fall-through, not into the functions it calls (Ghidra's own
         command would make a one-byte function there). Use
         disassemble_at to mark bytes as code without creating a function. Fails with
-        CreateFailed when Ghidra cannot create one there. Returns the entry address,
-        name, end (exclusive), size in bytes and disassembled.
+        CreateFailed when Ghidra cannot create one there. At an address inside another
+        function it succeeds and cuts that function short: split_from names it (a
+        mid-function block is usually not a real entry; undo reverts). Returns the
+        entry address, name, end (exclusive), size in bytes, disassembled,
+        split_from and split_from_size.
         """
         from ghidra.app.cmd.function import CreateFunctionCmd  # noqa: PLC0415
 
         program = session.program
         addr = resolve_address(address)
+        fm = program.getFunctionManager()
+        host = fm.getFunctionContaining(addr)
+        if host is not None and host.getEntryPoint().equals(addr):
+            host = None
 
         tx_id = program.startTransaction("Create function")
         try:
@@ -179,6 +194,12 @@ def register(mcp: FastMCP) -> None:
         body = func.getBody()
         entry = func.getEntryPoint().getOffset()
         end = body.getMaxAddress().getOffset() + 1 if body.getNumAddresses() > 0 else entry
+        split_from = split_size = None
+        if host is not None:
+            parent = fm.getFunctionAt(host.getEntryPoint())
+            if parent is not None:
+                split_from = str(parent.getName())
+                split_size = int(parent.getBody().getNumAddresses())
 
         return CreateFunctionResult(
             address=format_address(entry),
@@ -186,6 +207,8 @@ def register(mcp: FastMCP) -> None:
             end=format_address(end),
             size=int(body.getNumAddresses()),
             disassembled=disassembled,
+            split_from=split_from,
+            split_from_size=split_size,
         )
 
     @mcp.tool(annotations=ANNO_MUTATE, tags={"modification"})

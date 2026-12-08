@@ -988,6 +988,15 @@ indirection more than jni.h (`(*vm)->functions->GetEnv`), so its env local is no
 there; `fixtures/jniexports` has jni.h's layout (exports, both forms, an escaped `_1`,
 GetEnv and AttachCurrentThread). Harness: `context/measure/jniexports/measure.py`.
 
+## Function inside another body (create_function split_from)
+
+Measured 2026-12-08 on zlib 1.2.13 arm64 (a Tier 3 MAYBE; MobileRE said it succeeds,
+our skill said "fails: skip"): create_function at a basic block in the middle of
+`adler32_z` succeeds and cuts the parent from 1,476 to 1,400 bytes, the new function
+76 bytes, with nothing in the result to say so. The result now names the function the
+address was inside (`split_from`) and its size afterwards. Live test: a mid-function
+block of the sample, then undo.
+
 ## Function emulation (emulate_function)
 
 Ported 2026-12-08 from the Tier 3 survey's MAYBE (Und3rf10w's `emulate_function.py`

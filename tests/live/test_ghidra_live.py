@@ -1000,6 +1000,26 @@ for f in fm.getFunctions(True):
 return None
 """
 
+# A basic block inside a plain function, away from its entry, neither in EXCLUDE.
+MID_BLOCK = """
+from ghidra.program.model.block import BasicBlockModel
+exclude = set(EXCLUDE)
+bbm = BasicBlockModel(program)
+for f in program.getFunctionManager().getFunctions(True):
+    a = "0x%x" % f.getEntryPoint().getOffset()
+    if f.isThunk() or a.lower() in exclude or f.getBody().getNumAddressRanges() != 1:
+        continue
+    ep = f.getEntryPoint().getOffset()
+    starts = sorted(b.getFirstStartAddress().getOffset()
+                    for b in bbm.getCodeBlocksContaining(f.getBody(), monitor))
+    inner = [x for x in starts if x > ep + 8]
+    if len(starts) >= 4 and inner:
+        return {"parent": str(f.getName()), "entry": a,
+                "size": int(f.getBody().getNumAddresses()),
+                "mid": "0x%x" % inner[len(inner) // 2]}
+return None
+"""
+
 INSTRUCTION_AT = """
 return program.getListing().getInstructionAt(toAddr(ADDR)) is not None
 """
@@ -1036,6 +1056,13 @@ async def _code_creation_cases(rec: Recorder, db: str, exclude: set[str]) -> dic
     out["pair_callee_code"] = (await rec("execute", database=db, read_only=True, code=code))[
         "result"
     ]
+
+    # create_function inside another function's body splits that function: say so.
+    taken |= {pair["caller"], pair["callee"]}
+    code = MID_BLOCK.replace("EXCLUDE", repr(sorted(e.lower() for e in taken)))
+    out["mid"] = (await rec("execute", database=db, read_only=True, code=code))["result"]
+    out["mid_created"] = await rec.tool("create_function", address=out["mid"]["mid"])
+    out["mid_undo"] = await rec.tool("undo")
     return out
 
 
@@ -2511,6 +2538,15 @@ def test_create_function_does_not_disassemble_callees(run):
     assert created["size"] == pair["caller_size"], (created, pair)
     assert created["disassembled"] == pair["caller_size"], (created, pair)
     assert code["pair_callee_code"] is False, pair
+
+
+def test_create_function_inside_a_body_names_the_split(run):
+    code = run["code"]
+    mid, created = code["mid"], code["mid_created"]
+    assert created["is_error"] is False, created
+    assert created["split_from"] == mid["parent"], (created, mid)
+    assert 0 < created["split_from_size"] < mid["size"], (created, mid)
+    assert code["mid_undo"]["is_error"] is False, code["mid_undo"]
 
 
 def test_disassemble_at_follows_flow(run):
