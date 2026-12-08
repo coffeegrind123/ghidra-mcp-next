@@ -1211,6 +1211,19 @@ async def _type_archive_cases(rec: Recorder, work: Path) -> dict[str, Any]:
     out["exists"] = await rec.tool("export_data_types", archive=one, types=["outer_t"])
     out["suffix"] = await rec.tool("export_data_types", archive=str(work / "t.txt"))
     out["export_cat"] = await rec.tool("export_data_types", archive=cat, category="/xfer")
+    # A second mode_e elsewhere: the bare name is ambiguous, the path is not.
+    await rec.tool(
+        "parse_type_declaration", declaration="enum mode_e { N_A = 7 };", category="/xfer2"
+    )
+    out["ambiguous"] = await rec.tool(
+        "export_data_types", archive=str(work / "amb.gdt"), types=["mode_e"]
+    )
+    out["missing"] = await rec.tool(
+        "export_data_types", archive=str(work / "none.gdt"), types=["no_such_t"]
+    )
+    out["by_path"] = await rec.tool(
+        "export_data_types", archive=str(work / "path.gdt"), types=["/xfer2/mode_e"]
+    )
     await rec.tool("delete_data_type", name="outer_t", force=True)
     await rec.tool(
         "add_struct_member", struct_name="xfer_t", member_name="extra", member_type="int"
@@ -2788,6 +2801,15 @@ def test_export_data_types_brings_what_they_use(run):
     assert gdt["exists"]["is_error"] and "overwrite" in gdt["exists"]["error"]
     assert gdt["suffix"]["is_error"] and ".gdt" in gdt["suffix"]["error"]
     assert gdt["export_cat"]["exported_count"] == 3, gdt["export_cat"]
+
+
+def test_export_data_types_refuses_an_ambiguous_name(run):
+    gdt = run["gdt"]
+    amb = gdt["ambiguous"]
+    assert amb["is_error"] and amb["error_type"] == "Ambiguous", amb
+    assert "/xfer/mode_e" in amb["error"] and "/xfer2/mode_e" in amb["error"], amb
+    assert gdt["missing"]["is_error"] and gdt["missing"]["error_type"] == "NotFound"
+    assert gdt["by_path"]["exported"] == ["/xfer2/mode_e"], gdt["by_path"]
 
 
 def test_import_keep_never_overwrites_a_local_type(run):

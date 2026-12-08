@@ -74,10 +74,14 @@ def _select(dtm, types: list[str], category: str) -> list:
                 chosen.append(dt)
                 continue
             found = by_name.get(want, [])
-            if len(found) != 1:
+            if not found:
+                raise GhidraError(f"Data type {want!r} does not exist.", error_type="NotFound")
+            if len(found) > 1:
                 paths = ", ".join(str(d.getPathName()) for d in found[:10])
-                reason = f"is ambiguous ({paths}); give its path" if found else "does not exist"
-                raise GhidraError(f"Data type {want!r} {reason}.", error_type="NotFound")
+                raise GhidraError(
+                    f"Data type {want!r} is ambiguous ({paths}); give its path.",
+                    error_type="Ambiguous",
+                )
             chosen.append(found[0])
         return chosen
     if category:
