@@ -1008,6 +1008,22 @@ bytes; open_database warns with the fix (sh_size in a copy). Unit tests: the fou
 committed ELF fixtures (ELF32/64, both hash kinds) are clean, and each forged to one
 entry is caught with the right count. libjvm.so: clean.
 
+## Documentation ranking (score_documentation ties)
+
+In a stripped binary every function scores the same (45: no name, prototype, plate or
+parameter names), so the order was address order. Measured with debug-symbol truth
+(a function with source lines in the program's own tree is its own):
+
+| Binary (Debian, stripped, static) | Own / all | Address: own in top 50 | Calls made: own in top 50 |
+|---|---|---|---|
+| busybox-static 1.37.0-6+b9 | 1,967 / 3,986 | 0 | 39 |
+| ldconfig (glibc 2.36) | 33 / 1,448 | 33 (link order put its own code first) | 11 |
+
+Other orders tried, own in top 50 (busybox / ldconfig): size 8 / 2, callers 26 / 0,
+strings referenced 31 / 9, calls + strings 38 / 9, (calls + strings) / (1 + callers)
+47 / 6. Calls made is the steadiest; ties now sort by it, then address. Through the
+tool, busybox: 39 of the top 50 its own. Harness: `context/measure/tier3/crt_*.py`.
+
 ## Function emulation (emulate_function)
 
 Ported 2026-12-08 from the Tier 3 survey's MAYBE (Und3rf10w's `emulate_function.py`

@@ -282,7 +282,9 @@ def register(mcp: FastMCP) -> None:
         (25), and, with include_locals, named locals (20; without it locals are
         not checked and not counted against the score; ranking across pages
         uses the other aspects, and each page is re-sorted once its locals are
-        known). External functions and thunks are skipped. Returns {items: [{address, name, score, missing}],
+        known). Equal scores list the functions that call the most others first:
+        in a stripped static binary that puts the program's own code ahead of the
+        C library. External functions and thunks are skipped. Returns {items: [{address, name, score, missing}],
         total, offset, limit, has_more}.
         """
 
@@ -297,7 +299,18 @@ def register(mcp: FastMCP) -> None:
             gaps = _static_gaps(func)
             if _score(gaps) <= max_score:
                 scored.append((func, gaps))
-        scored.sort(key=lambda fg: (_score(fg[1]), fg[0].getEntryPoint().getOffset()))
+        # Ties (every function of a stripped binary scores the same) go to functions
+        # that call more: on a stripped static busybox, address order put 0 of its own
+        # functions in the top 50 (all C library), calls made put 39 (design.md
+        # "Documentation ranking").
+        monitor = job_monitor()
+
+        def rank(fg):
+            func, gaps = fg
+            calls = func.getCalledFunctions(monitor).size()
+            return (_score(gaps), -calls, func.getEntryPoint().getOffset())
+
+        scored.sort(key=rank)
 
         page = scored[offset : offset + limit]
         decomp = None

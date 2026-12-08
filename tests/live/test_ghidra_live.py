@@ -231,6 +231,11 @@ async def _scenario(binary: Path) -> dict[str, Any]:
         out["flood"] = await rec.tool("run_ghidra_script", script="print_flood.py")
 
         out["scores"] = await rec.tool("score_documentation", include_locals=True, limit=5)
+        out["ranked"] = await rec.tool("score_documentation", limit=40)
+        code = CALLEE_COUNTS.replace("ADDRS", repr([i["address"] for i in out["ranked"]["items"]]))
+        out["ranked_callees"] = (await rec("execute", database=db, read_only=True, code=code))[
+            "result"
+        ]
         out["rerun"] = await rec.tool("run_auto_analysis")
         out["c_source"] = await rec.tool("parse_c_source", source=MULTI_DECL_HEADER)
         out["c_source_types"] = {
@@ -971,6 +976,13 @@ for f in program.getFunctionManager().getFunctions(True):
     if len(picks) == 3:
         break
 return picks
+"""
+
+
+# How many functions each listed function calls.
+CALLEE_COUNTS = """
+fm = program.getFunctionManager()
+return [fm.getFunctionAt(toAddr(a)).getCalledFunctions(monitor).size() for a in ADDRS]
 """
 
 
@@ -1944,6 +1956,19 @@ def test_documentation_scores_worst_first(run):
     assert [i["score"] for i in items] == sorted(i["score"] for i in items)
     assert all(0 <= i["score"] <= 100 for i in items)
     assert "name" in items[0]["missing"]
+
+
+def test_equal_scores_rank_functions_that_call_more_first(run):
+    # A stripped static binary scores every function the same; ordering ties by
+    # address put only library code first (busybox: 0 of its own in the top 50).
+    items = run["ranked"]["items"]
+    callees = run["ranked_callees"]
+    runs: dict[int, list[int]] = {}
+    for item, n in zip(items, callees, strict=True):
+        runs.setdefault(item["score"], []).append(n)
+    assert any(len(v) > 1 for v in runs.values()), runs
+    for v in runs.values():
+        assert v == sorted(v, reverse=True), runs
 
 
 def test_auto_analysis_reruns(run):
