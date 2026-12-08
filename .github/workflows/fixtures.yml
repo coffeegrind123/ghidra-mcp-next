@@ -128,6 +128,30 @@ jobs:
           name: jninatives-fixture
           path: tests/live/fixtures/jninatives/*.so
 
+  jniexports:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build a JNI library linked by name (x86-64 and AArch64)
+        working-directory: tests/live/fixtures/jniexports
+        run: |
+          set -eux
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          command -v ld.lld || { sudo apt-get update && sudo apt-get install -y lld; }
+          # -Wl,-s: stripped like a shipped Android library (only .dynsym).
+          FLAGS="-O1 -fPIC -shared -nostdlib -fuse-ld=lld -Wl,--build-id=none -Wl,-s -fvisibility=hidden"
+          "$CC" $FLAGS -o jniexports_x64.so jniexports.c
+          "$CC" --target=aarch64-linux-gnu $FLAGS -o jniexports_arm64.so jniexports.c
+          for f in jniexports_x64.so jniexports_arm64.so; do
+            readelf -hW "$f" | grep -E 'Class|Machine'
+            readelf --dyn-syms -W "$f" | grep -E 'FUNC|OBJECT' || true
+          done
+          sha256sum *.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jniexports-fixture
+          path: tests/live/fixtures/jniexports/*.so
+
   apihash:
     runs-on: ubuntu-latest
     steps:
