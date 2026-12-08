@@ -61,6 +61,7 @@ async def _scenario(work: Path, build: str) -> dict[str, Any]:
         out["after"] = await rec.tool("find_jni_natives")
         target = next(i["function"] for i in out["after"]["items"] if i["name"] == "visible")
         out["decompiled"] = await rec.tool("decompile_function", address=target)
+        out["onload"] = await rec.tool("decompile_function", address="JNI_OnLoad")
         # Two applies, two undo steps.
         out["undo"] = [await rec.tool("undo"), await rec.tool("undo")]
         out["undone"] = await rec.tool("find_jni_natives")
@@ -141,3 +142,14 @@ def test_undo_reverts_the_apply(run):
         _ok(step)
     names = {i["function_name"] for i in _ok(run["undone"])["items"]}
     assert not any(n.startswith("Java_") for n in names), names
+
+
+def test_jni_onload_gets_javavm(run):
+    applied = _ok(run["apply"])
+    assert applied["entry_points_typed"] == ["JNI_OnLoad"], applied
+    # The natives here are registered, not exported: the exports pass skips them.
+    assert applied["exports_typed"] == 0, applied
+    code = _ok(run["onload"])["decompiled_code"]
+    assert "JNI_OnLoad(JavaVM *vm,void *reserved)" in code, code
+    # This fixture's JavaVM has one indirection more than jni.h's ((*vm)->functions),
+    # so its GetEnv local is not found; fixtures/jniexports has the real layout.

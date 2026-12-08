@@ -948,6 +948,46 @@ control that exports `Java_*` instead.
   After the fixes: 120 decompiles across the three largest libraries, 0 failures,
   0 warnings, and 47 already show `(*env)->` calls.
 
+### Libraries linked by name (`exports=true`, 2026-12-08)
+
+A library that exports `Java_*` functions registers nothing, so the scan finds no
+array and nothing was typed (the Tier 3 survey's MobileRE item). `apply_jni_natives`
+now also:
+
+- gives every exported `Java_*` function `(JNIEnv *env, jobject this_or_class, ...)`.
+  `parse_java_symbol` (pure, `jni_natives.py`) undoes the spec's mangling (`_1`, `_2`,
+  `_3`, `_0xxxx`; another `_` separates, and `__` starts an overload's arguments). A
+  long name gives every argument type; a short one keeps the parameters analysis found
+  after the first two. The return type is never in the name, so it is kept. Thunks,
+  functions the RegisterNatives pass typed, and USER_DEFINED or IMPORTED prototypes are
+  skipped.
+- types `JNI_OnLoad` / `JNI_OnUnload` (and the `_<lib>` forms) `(JavaVM *vm, void
+  *reserved)`, with a new `JavaVM` typedef to the 8-slot `JNIInvokeInterface_`.
+- types the local GetEnv / AttachCurrentThread fill as `JNIEnv *`: in the decompiler's
+  p-code, a CALLIND whose target is LOADed from PTRSUB(base, slot offset) where the base
+  is a `JNIInvokeInterface_` (under typedefs and pointers: the base's type is the
+  typedef `JavaVM`, whose own name does not match, which first found nothing), and whose
+  second argument is PTRSUB(stack pointer, offset). Without it every JNI call in
+  `JNI_OnLoad` stayed raw.
+
+JNA 5.17.0 `libjnidispatch.so` (69 `Java_*` exports, 15 in long form), every `Java_*`
+function plus the two entry points decompiled before and after apply, counting raw
+table calls `(code **)(*` and calls naming a slot `->Name(`:
+
+| Build | Raw before | Raw after | Named after | Typed | Apply |
+|---|---|---|---|---|---|
+| arm64-v8a (aar) | 215 | 0 | 205 | 67 + 2 entry points + 2 env locals | 1.6 s |
+| linux-x86-64 | 213 | 0 | 202 | 69 + 2 + 2 | 1.6 s |
+
+The 2 arm64 exports left untyped are thunks: identical code folded into one body
+(`isProtected`, `getLastError` both `return 0`). Typing a thunk would type its target.
+Spot-checked slots: offset 0x30 reads `FindClass` (6), 0xa8 `NewGlobalRef` (21).
+
+`fixtures/jninatives` declares `typedef struct JavaVM_ *JavaVM` with `JavaVM *vm`, one
+indirection more than jni.h (`(*vm)->functions->GetEnv`), so its env local is not found
+there; `fixtures/jniexports` has jni.h's layout (exports, both forms, an escaped `_1`,
+GetEnv and AttachCurrentThread). Harness: `context/measure/jniexports/measure.py`.
+
 ## Function ID and a BSim corpus (apply_function_id; corpus SKIPPED)
 
 Measured 2026-12-07 (12.2). Debian amd64 libsqlite3-0 3.34.1-3, 3.40.1-2+deb12u2,

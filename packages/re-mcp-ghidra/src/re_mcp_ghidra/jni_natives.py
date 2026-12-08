@@ -382,6 +382,78 @@ def java_name(cls: str, method: str, signature: str | None = None) -> str:
     return name
 
 
+# The invocation interface (JNIInvokeInterface_) a JavaVM points to, in jni.h's order.
+JAVAVM_FUNCTIONS = [
+    "reserved0",
+    "reserved1",
+    "reserved2",
+    "DestroyJavaVM",
+    "AttachCurrentThread",
+    "DetachCurrentThread",
+    "GetEnv",
+    "AttachCurrentThreadAsDaemon",
+]
+
+_ESCAPES = {"1": "_", "2": ";", "3": "["}
+
+
+def _unmangle_segments(text: str) -> list[str] | None:
+    """Split a mangled JNI name at its separators, undoing the escapes.
+
+    "_" followed by 1, 2, 3 or 0xxxx is an escape; any other "_" separates. The "__"
+    before an overload's arguments shows up as an empty segment.
+    """
+    segs = [""]
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch != "_":
+            segs[-1] += ch
+            i += 1
+            continue
+        nxt = text[i + 1 : i + 2]
+        if nxt in _ESCAPES:
+            segs[-1] += _ESCAPES[nxt]
+            i += 2
+        elif nxt == "0":
+            code = text[i + 2 : i + 6]
+            if len(code) != 4 or any(c not in "0123456789abcdefABCDEF" for c in code):
+                return None
+            segs[-1] += chr(int(code, 16))
+            i += 6
+        else:
+            segs.append("")
+            i += 1
+    return segs
+
+
+def parse_java_symbol(name: str) -> tuple[str, str, list[str] | None] | None:
+    """('a/b/C', method, argument C types or None) of a Java_ export; None if not one.
+
+    The arguments are known only in the long form (Java_<class>_<method>__<args>),
+    which the JNI spec uses for overloads. The return type is never in the name.
+    """
+    if not name.startswith("Java_"):
+        return None
+    segs = _unmangle_segments(name[len("Java_") :])
+    if segs is None:
+        return None
+    args: list[str] | None = None
+    if "" in segs:
+        cut = segs.index("")
+        head, tail = segs[:cut], segs[cut + 1 :]
+        descriptor = "(" + "/".join(tail) + ")V"
+        if not is_descriptor(descriptor):
+            return None
+        args = parse_descriptor(descriptor)[1]
+    else:
+        head = segs
+    # Java identifiers may be non-ASCII (escaped as _0xxxx); `$` is legal too.
+    if len(head) < 2 or not all(h.replace("$", "_").isidentifier() for h in head):
+        return None
+    return "/".join(head[:-1]), head[-1], args
+
+
 def tables(entries: list[Entry], referenced: set[int], stride: int) -> list[Table]:
     """Split entries into tables: a table runs while entries are *stride* apart, and
     a new one starts at any entry code refers to (two arrays can be adjacent)."""

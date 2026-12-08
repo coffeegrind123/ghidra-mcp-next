@@ -42,6 +42,7 @@ from re_mcp_ghidra.helpers import (
 from re_mcp_ghidra.jni_natives import (
     DESCRIPTOR,
     IDENTIFIER,
+    JAVAVM_FUNCTIONS,
     JNI_FUNCTIONS,
     REFERENCE_TYPES,
     SCALAR_TYPEDEFS,
@@ -50,6 +51,7 @@ from re_mcp_ghidra.jni_natives import (
     class_name,
     names_for,
     parse_descriptor,
+    parse_java_symbol,
     tables,
 )
 from re_mcp_ghidra.session import session
@@ -93,6 +95,18 @@ class ApplyJniResult(BaseModel):
     renamed: int = Field(description="Functions renamed.")
     kept_names: int = Field(description="Functions left as named (a user-given name).")
     prototypes_set: int = Field(description="Functions given the descriptor's prototype.")
+    exports_typed: int = Field(
+        description="Exported Java_* functions given JNIEnv *env and jobject parameters."
+    )
+    exports_with_arguments: int = Field(
+        description="Of exports_typed, overloads whose long name gave every argument type."
+    )
+    entry_points_typed: list[str] = Field(
+        description="JNI_OnLoad / JNI_OnUnload functions given (JavaVM *vm, void *reserved)."
+    )
+    env_locals_typed: int = Field(
+        description="Locals in those entry points typed JNIEnv * (filled by GetEnv/Attach)."
+    )
     tables_without_class: list[str] = Field(
         description="Arrays named jni_<method> because no class string was found."
     )
@@ -381,6 +395,16 @@ def _jni_types(program) -> dict[str, Any]:
             TypedefDataType(cat, "JNIEnv", PointerDataType(table, size, dtm), dtm), keep
         )
     out["JNIEnv"] = env
+    vm = existing("JavaVM")
+    if vm is None:
+        table = StructureDataType(cat, "JNIInvokeInterface_", 0, dtm)
+        for slot in JAVAVM_FUNCTIONS:
+            table.add(PointerDataType(VoidDataType.dataType, size, dtm), size, slot, None)
+        table = dtm.addDataType(table, keep)
+        vm = dtm.addDataType(
+            TypedefDataType(cat, "JavaVM", PointerDataType(table, size, dtm), dtm), keep
+        )
+    out["JavaVM"] = vm
     return out
 
 
@@ -433,8 +457,180 @@ def _signature(program, types: dict[str, Any], entry: Entry, name: str):
     return fd
 
 
+def _keeps_signature(func) -> bool:
+    """A prototype a user set, or one debug info or a type archive supplied."""
+    from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
+
+    return func.getSignatureSource() in (SourceType.USER_DEFINED, SourceType.IMPORTED)
+
+
+# JavaVM slots that write a JNIEnv * through their second argument.
+_ENV_OUT_SLOTS = ("GetEnv", "AttachCurrentThread", "AttachCurrentThreadAsDaemon")
+
+
+def _pointee_name(dt) -> str:
+    """The name under typedefs and pointers: JavaVM -> JNIInvokeInterface_."""
+    from ghidra.program.model.data import Pointer, TypeDef  # noqa: PLC0415
+
+    for _ in range(8):
+        if isinstance(dt, TypeDef):
+            dt = dt.getBaseDataType()
+        elif isinstance(dt, Pointer) and dt.getDataType() is not None:
+            dt = dt.getDataType()
+        else:
+            break
+    return str(dt.getName())
+
+
+def _type_env_locals(program, func, env_ptr) -> int:
+    """Type the locals a JNI entry point gets its JNIEnv * into; how many were typed.
+
+    JNI_OnLoad receives a JavaVM, not an env: it calls (*vm)->GetEnv(vm, &env, ver)
+    (or AttachCurrentThread) and then makes every JNI call through that local, which
+    analysis types as long *. Found from the decompiler's p-code: a CALLIND whose
+    target is loaded from one of those slots of a JNIInvokeInterface_, with a stack
+    address as its second argument.
+    """
+    from ghidra.program.model.pcode import HighFunctionDBUtil, PcodeOp  # noqa: PLC0415
+    from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
+
+    size = int(program.getDefaultPointerSize())
+    offsets = {JAVAVM_FUNCTIONS.index(n) * size for n in _ENV_OUT_SLOTS}
+    decomp = session.new_decompiler()
+    try:
+        res = decomp.decompileFunction(func, 60, cancel.job_monitor())
+        high = res.getHighFunction() if res is not None and res.decompileCompleted() else None
+        if high is None:
+            return 0
+        stack_offsets: set[int] = set()
+        for op in high.getPcodeOps():
+            if op.getOpcode() != PcodeOp.CALLIND or op.getNumInputs() < 3:
+                continue
+            load = op.getInput(0).getDef()
+            if load is None or load.getOpcode() != PcodeOp.LOAD:
+                continue
+            field = load.getInput(1).getDef()
+            if field is None or field.getOpcode() not in (PcodeOp.PTRSUB, PcodeOp.INT_ADD):
+                continue
+            if not field.getInput(1).isConstant():
+                continue
+            if int(field.getInput(1).getOffset()) not in offsets:
+                continue
+            base = field.getInput(0).getHigh()
+            if base is None or _pointee_name(base.getDataType()) != "JNIInvokeInterface_":
+                continue
+            where = op.getInput(2).getDef()
+            if where is None or where.getOpcode() != PcodeOp.PTRSUB:
+                continue
+            if not where.getInput(1).isConstant():
+                continue
+            off = int(where.getInput(1).getOffset())
+            if off >= 1 << (8 * size - 1):
+                off -= 1 << (8 * size)
+            stack_offsets.add(off)
+        typed = 0
+        for sym in high.getLocalSymbolMap().getSymbols():
+            storage = sym.getStorage()
+            if storage.isStackStorage() and int(storage.getStackOffset()) in stack_offsets:
+                HighFunctionDBUtil.updateDBVariable(sym, None, env_ptr, SourceType.ANALYSIS)
+                typed += 1
+        return typed
+    finally:
+        decomp.dispose()
+
+
+def _apply_exports(program, types: dict[str, Any], skip: set[int]) -> dict[str, Any]:
+    """Type statically linked JNI functions: Java_* exports, JNI_OnLoad, JNI_OnUnload.
+
+    A Java_ name gives the class and method; the arguments only in the long form an
+    overload uses. Without them, env and this_or_class are set and the parameters
+    analysis found after them are kept. The return type is never in the name, so the
+    function's own is kept.
+    """
+    from ghidra.app.cmd.function import (  # noqa: PLC0415
+        ApplyFunctionSignatureCmd,
+        FunctionRenameOption,
+    )
+    from ghidra.program.model.data import (  # noqa: PLC0415
+        FunctionDefinitionDataType,
+        ParameterDefinitionImpl,
+        PointerDataType,
+        VoidDataType,
+    )
+    from ghidra.program.model.listing import (  # noqa: PLC0415
+        Function,
+        ParameterImpl,
+    )
+    from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
+
+    dtm = program.getDataTypeManager()
+    size = int(program.getDefaultPointerSize())
+    convention = program.getCompilerSpec().getDefaultCallingConvention().getName()
+    env_type = PointerDataType(types["JNIEnv"], size, dtm)
+    vm_type = PointerDataType(types["JavaVM"], size, dtm)
+    out: dict[str, Any] = {"typed": 0, "full": 0, "entry_points": [], "env_locals": 0}
+
+    def apply(func, ret, params) -> bool:
+        fd = FunctionDefinitionDataType(str(func.getName()), dtm)
+        fd.setReturnType(ret)
+        fd.setCallingConvention(convention)
+        fd.setArguments([ParameterDefinitionImpl(n, t, None) for n, t in params])
+        cmd = ApplyFunctionSignatureCmd(
+            func.getEntryPoint(), fd, SourceType.ANALYSIS, False, FunctionRenameOption.NO_CHANGE
+        )
+        return bool(cmd.applyTo(program))
+
+    for func in program.getFunctionManager().getFunctions(True):
+        cancel.check()
+        name = str(func.getName())
+        if func.isThunk() or func.getEntryPoint().getOffset() in skip or _keeps_signature(func):
+            continue
+        if name == "JNI_OnLoad" or name.startswith("JNI_OnLoad_"):
+            params = [("vm", vm_type), ("reserved", PointerDataType(VoidDataType.dataType))]
+            if apply(func, types["jint"], params):
+                out["entry_points"].append(name)
+                out["env_locals"] += _type_env_locals(program, func, env_type)
+            continue
+        if name == "JNI_OnUnload" or name.startswith("JNI_OnUnload_"):
+            params = [("vm", vm_type), ("reserved", PointerDataType(VoidDataType.dataType))]
+            if apply(func, VoidDataType.dataType, params):
+                out["entry_points"].append(name)
+                out["env_locals"] += _type_env_locals(program, func, env_type)
+            continue
+        parsed = parse_java_symbol(name)
+        if parsed is None or not func.getSymbol().isExternalEntryPoint():
+            continue
+        head = [("env", env_type), ("this_or_class", types["jobject"])]
+        args = parsed[2]
+        if args is not None:
+            params = head + [(f"a{i}", types[t]) for i, t in enumerate(args)]
+            if apply(func, func.getReturnType(), params):
+                out["typed"] += 1
+                out["full"] += 1
+            continue
+        # Keep what analysis found after the first two parameters, retyping only those.
+        rest = [
+            ParameterImpl(p.getName(), p.getDataType(), program) for p in func.getParameters()[2:]
+        ]
+        first = [ParameterImpl(n, t, program, SourceType.ANALYSIS) for n, t in head]
+        func.setCallingConvention(convention)
+        func.replaceParameters(
+            Function.FunctionUpdateType.DYNAMIC_STORAGE_ALL_PARAMS,
+            True,
+            SourceType.ANALYSIS,
+            first + rest,
+        )
+        out["typed"] += 1
+    return out
+
+
 def _apply(
-    program, classes: dict[str, str], create: bool, rename: bool, prototypes: bool
+    program,
+    classes: dict[str, str],
+    create: bool,
+    rename: bool,
+    prototypes: bool,
+    exports: bool,
 ) -> ApplyJniResult:
     from ghidra.app.cmd.function import (  # noqa: PLC0415
         ApplyFunctionSignatureCmd,
@@ -448,13 +644,15 @@ def _apply(
     fm = program.getFunctionManager()
     counts = {"created": 0, "renamed": 0, "kept": 0, "protos": 0}
     no_class = []
-    types = _jni_types(program) if prototypes else {}
+    types = _jni_types(program) if prototypes or exports else {}
+    from_tables: set[int] = set()
     for row in resolved:
         table: Table = row["table"]
         if not row["class"]:
             no_class.append(format_address(table.address))
         for entry, java in zip(table.entries, row["java"], strict=True):
             cancel.check()
+            from_tables.add(entry.function)
             addr = space.getAddress(entry.function)
             func = fm.getFunctionAt(addr)
             if func is None:
@@ -483,6 +681,11 @@ def _apply(
                 )
                 if cmd.applyTo(program):
                     counts["protos"] += 1
+    typed = (
+        _apply_exports(program, types, from_tables)
+        if exports
+        else {"typed": 0, "full": 0, "entry_points": [], "env_locals": 0}
+    )
     return ApplyJniResult(
         tables=len(resolved),
         methods=sum(len(r["table"].entries) for r in resolved),
@@ -491,6 +694,10 @@ def _apply(
         kept_names=counts["kept"],
         prototypes_set=counts["protos"],
         tables_without_class=no_class,
+        exports_typed=typed["typed"],
+        exports_with_arguments=typed["full"],
+        entry_points_typed=typed["entry_points"],
+        env_locals_typed=typed["env_locals"],
     )
 
 
@@ -594,6 +801,18 @@ def register(mcp: FastMCP) -> None:
                 )
             ),
         ] = True,
+        exports: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Also type statically linked JNI functions: every exported Java_* "
+                    "function gets (JNIEnv *env, jobject this_or_class, ...), with all "
+                    "argument types when its long overload name gives them, and "
+                    "JNI_OnLoad / JNI_OnUnload get (JavaVM *vm, void *reserved). "
+                    "Prototypes a user or debug info set are kept. Example: true"
+                )
+            ),
+        ] = True,
     ) -> ApplyJniResult:
         """Name and type every native method find_jni_natives finds, in one undo step.
 
@@ -602,15 +821,20 @@ def register(mcp: FastMCP) -> None:
         spec mangles it (the long form for overloads), and sets the prototype
         from the descriptor with JNIEnv typed as a pointer to the function table,
         so decompiled JNI calls read (*env)->FindClass(...). Pass classes for
-        arrays find_jni_natives could not attribute. Returns {tables, methods,
-        functions_created, renamed, kept_names, prototypes_set,
-        tables_without_class}.
+        arrays find_jni_natives could not attribute. With exports, also types
+        exported Java_* functions, JNI_OnLoad / JNI_OnUnload, and the local
+        those get their JNIEnv * into from GetEnv, for libraries linked by name
+        instead of RegisterNatives. Returns {tables, methods, functions_created,
+        renamed, kept_names, prototypes_set, tables_without_class, exports_typed,
+        exports_with_arguments, entry_points_typed, env_locals_typed}.
         """
         program = session.program
         tx = program.startTransaction("Apply JNI natives")
         ok = False
         try:
-            result = _apply(program, classes or {}, create_functions, rename, set_prototypes)
+            result = _apply(
+                program, classes or {}, create_functions, rename, set_prototypes, exports
+            )
             ok = True
         finally:
             program.endTransaction(tx, ok)

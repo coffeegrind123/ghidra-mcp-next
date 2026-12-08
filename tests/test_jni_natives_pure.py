@@ -107,3 +107,52 @@ def test_descriptor_regex_finds_nul_bounded_strings():
     data = b"\0(J)V\0junk(\0([BI)J\0"
     found = [m.group() for m in jn.DESCRIPTOR.finditer(data)]
     assert found == [b"(J)V", b"([BI)J"]
+
+
+@pytest.mark.parametrize(
+    ("name", "parsed"),
+    [
+        ("Java_com_sun_jna_Native_close", ("com/sun/jna/Native", "close", None)),
+        # _1 is an escaped underscore, not the overload separator.
+        ("Java_com_sun_jna_Native__1getPointer", ("com/sun/jna/Native", "_getPointer", None)),
+        (
+            "Java_com_sun_jna_Native_read__Lcom_sun_jna_Pointer_2JJ_3BII",
+            (
+                "com/sun/jna/Native",
+                "read",
+                ["jobject", "jlong", "jlong", "jbyteArray", "jint", "jint"],
+            ),
+        ),
+        ("Java_Foo_bar__", ("Foo", "bar", [])),
+        ("Java_Foo_b_000e9", ("Foo", "bé", None)),
+        ("Java_Foo_bar__Ljava_lang_String_2", ("Foo", "bar", ["jstring"])),
+    ],
+)
+def test_parse_java_symbol(name, parsed):
+    assert jn.parse_java_symbol(name) == parsed
+
+
+@pytest.mark.parametrize(
+    "name", ["JNI_OnLoad", "Java_bar", "Java_Foo_bar__Q", "Java_Foo_b_0zz", "java_Foo_bar"]
+)
+def test_not_java_symbols(name):
+    assert jn.parse_java_symbol(name) is None
+
+
+@pytest.mark.parametrize(
+    ("cls", "method", "sig"),
+    [
+        ("a/b_c/D", "m_x", None),
+        ("a/b/C", "read", "(Lcom/sun/jna/Pointer;JJ[BII)V"),
+        ("a/C", "f", "([[Ljava/lang/Object;Z)[J"),
+    ],
+)
+def test_parse_java_symbol_inverts_java_name(cls, method, sig):
+    cls_, method_, args = jn.parse_java_symbol(jn.java_name(cls, method, sig))
+    assert (cls_, method_) == (cls, method)
+    assert args == (None if sig is None else jn.parse_descriptor(sig)[1])
+
+
+def test_javavm_table_follows_jni_h():
+    assert len(jn.JAVAVM_FUNCTIONS) == 8
+    assert jn.JAVAVM_FUNCTIONS.index("GetEnv") == 6
