@@ -718,10 +718,11 @@ MAYBE (measurement named):
   2026-12-08. Stripped static busybox: 0 own in the top 50 (address order of equal
   scores); ties now go to functions that call more: 39.
 - Attack-surface ranking by sinks with non-constant size arguments (biniamf; their
-  scoring runs in an unpublished Docker image): do known CVE functions in an old
-  busybox or dropbear reach the top 20?
-- Data type diff between builds (re-architect): struct layout changes between two
-  libsqlite3 debug builds.
+  scoring runs in an unpublished Docker image): SKIPPED 2026-12-08, not measurable
+  without a CVE-labelled corpus; the skill's sink triage covers the workflow.
+- Data type diff between builds (re-architect): SKIPPED as a tool 2026-12-08 (a
+  stripped target has no types to diff); measured 60 of 430 libsqlite3 structs
+  changed from 3.40.1 to 3.46.1, so the skill now says to re-check carried structs.
 
 SKIP: ioma8's 22 scripts (target-specific, AArch64 constants, and every one has a tool:
 `decompile_function`, `analyze_vtable`, `find_constant_uses`, `search_bytes`,

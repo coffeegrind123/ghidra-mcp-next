@@ -1053,6 +1053,17 @@ size is cut by execute's truncation, which first showed 226 then 463 functions).
   one in zlib (both) and libjnidispatch is typed already; one false run in `.dynamic`.
 - Globals read at several widths: 3 / 74 (zlib x86-64) and 1 / 216 (libjnidispatch),
   byte tables read by SIMD and one word read as 4 and 8: no hidden structs.
+- Data type diff between builds (re-architect): DWARF types of Debian libsqlite3
+  3.40.1 and 3.46.1 (dbgsym, imported as programs): 436 and 449 structs/unions, 430 in
+  both; 60 of those changed, 34 in size (JsonEachCursor 96 -> 264), and in 35 a field
+  both have moved offset. So a struct carried to a new build by
+  propagate_documentation can be stale. A diff tool needs types on both sides, which
+  a stripped target does not have; the skill now says to re-check carried structs
+  with infer_structure on a function that uses them.
+- Attack-surface ranking (biniamf): not measurable here, as it needs a corpus labelled
+  with the functions that held CVEs, and in a static binary the sinks themselves are
+  unnamed. The skill's triage from sinks (get_call_arguments per sink) is what a
+  ranking would automate. SKIPPED.
 
 ## Function emulation (emulate_function)
 
