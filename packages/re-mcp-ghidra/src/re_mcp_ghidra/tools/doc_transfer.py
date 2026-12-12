@@ -568,6 +568,25 @@ def register(mcp: FastMCP) -> None:
             items.append(fact)
         return {"items": items}
 
+    @mcp.tool(name="_call_graph", annotations=ANNO_READ_ONLY, tags={"internal"})
+    @session.require_open
+    def call_graph() -> dict:
+        """Internal: each function's callees, through thunks, imports left out (matching)."""
+        from re_mcp_ghidra.tools.program_analysis import _resolve_thunk  # noqa: PLC0415
+
+        edges: dict[str, list[str]] = {}
+        monitor = job_monitor()
+        for func in session.program.getFunctionManager().getFunctions(True):
+            if func.isThunk():
+                continue
+            callees = set()
+            for callee in func.getCalledFunctions(monitor):
+                real = _resolve_thunk(callee)
+                if not real.isExternal():
+                    callees.add(format_address(real.getEntryPoint().getOffset()))
+            edges[format_address(func.getEntryPoint().getOffset())] = sorted(callees)
+        return {"callees": edges}
+
     @mcp.tool(name="_defined_values", annotations=ANNO_READ_ONLY, tags={"internal"})
     @session.require_open
     def defined_values(what: str = "strings") -> dict:

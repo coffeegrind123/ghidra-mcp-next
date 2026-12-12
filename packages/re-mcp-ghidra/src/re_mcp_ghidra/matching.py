@@ -11,8 +11,9 @@ and do the matching in Python.
 
 Matching follows Function ID's uniqueness rule: a hash links two functions only
 when it occurs exactly once in each database.  Hashes that occur more than once
-on either side are reported as ambiguous and never applied, because a wrong
-name copied onto a function is worse than none.
+on either side are reported as ambiguous, because a wrong name copied onto a
+function is worse than none; the call graph (propagate) pairs one only when its
+matched callers and callees single it out.
 """
 
 from __future__ import annotations
@@ -169,6 +170,164 @@ def match_unique(source: list[dict], target: list[dict]) -> tuple[list[dict], in
     return matches, ambiguous, too_small
 
 
+# Neighbourhood similarity (fuzzy + callgraph): the lowest score accepted among a
+# matched pair's neighbours, and how many matched neighbours must agree on a pair
+# scoring under the global threshold. Measured (matching-measurements.md "Call-graph
+# propagation"): libsqlite3 3.40->3.46 precision 0.994 at recall 0.847 (fuzzy alone
+# 0.998 / 0.437); without the support rule 0.984; liblzma's first wrong pair at 0.331.
+NEIGHBOUR_THRESHOLD = 0.35
+MIN_SUPPORT = 2
+
+
+def _callers(callees: dict[str, list[str]]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = defaultdict(list)
+    for caller, targets in callees.items():
+        for target in targets:
+            out[target].append(caller)
+    return out
+
+
+def propagate(
+    matches: list[dict],
+    source: list[dict],
+    target: list[dict],
+    source_callees: dict[str, list[str]],
+    target_callees: dict[str, list[str]],
+    signatures: tuple[list[dict], list[dict]] | None = None,
+    threshold: float = 1.0,
+) -> list[dict]:
+    """New pairs found through the call graph of the pairs already made.
+
+    BinDiff's propagation (differ.cc reruns its matchers on the unmatched
+    neighbours of each matched pair), with Function ID's uniqueness rule kept
+    local: for a matched pair, its unmatched callees (and, separately, callers)
+    whose hash occurs exactly once among that pair's neighbours on each side are
+    paired. Repeated until nothing new matches, then the globally ambiguous hash
+    groups are refined: members whose matched callers and callees map onto each
+    other, and the last member on each side once the rest are paired. Every new
+    pair is queued in turn, so one seed can unlock a whole subtree.
+
+    With signatures (algorithm fuzzy), the neighbours no hash pairs are then
+    scored as match_fuzzy does, among that pair's neighbours only: a changed
+    function competes with a few candidates there, not with the whole program,
+    so NEIGHBOUR_THRESHOLD is lower than the global one. A pair scoring under
+    threshold also needs MIN_SUPPORT matched callers or callees that map onto
+    each other.
+    """
+    s_items = {i["address"]: i for i in source if i["hash"] is not None}
+    t_items = {i["address"]: i for i in target if i["hash"] is not None}
+    s_sigs = {x["address"]: x for x in signatures[0]} if signatures else {}
+    t_sigs = {x["address"]: x for x in signatures[1]} if signatures else {}
+    s_names = {**s_sigs, **s_items}
+    t_names = {**t_sigs, **t_items}
+    s_to_t = {m["source"]["address"]: m["target"]["address"] for m in matches}
+    t_to_s = {t: s for s, t in s_to_t.items()}
+    s_graph = (source_callees, _callers(source_callees))
+    t_graph = (target_callees, _callers(target_callees))
+    new: list[dict] = []
+    queue: list[tuple[str, str]] = sorted(s_to_t.items(), reverse=True)
+
+    def pair(s: str, t: str, how: str, score: float | None = None) -> None:
+        s_to_t[s], t_to_s[t] = t, s
+        queue.append((s, t))
+        si, ti = s_names[s], t_names[t]
+        found = {
+            "source": {"address": s, "name": si["name"]},
+            "target": {
+                "address": t,
+                "name": ti["name"],
+                "is_default_name": ti["is_default_name"],
+            },
+            "method": how,
+        }
+        if score is None:
+            found["hash"] = si["hash"]
+        else:
+            found["score"] = score
+        new.append(found)
+
+    def unique_by_hash(addresses, items, done) -> dict[str, str]:
+        groups: dict[str, list[str]] = defaultdict(list)
+        for a in addresses:
+            if a in items and a not in done:
+                groups[items[a]["hash"]].append(a)
+        return {h: g[0] for h, g in groups.items() if len(g) == 1}
+
+    def neighbours(s: str, t: str) -> None:
+        for s_rel, t_rel in zip(s_graph, t_graph, strict=True):
+            s_side = unique_by_hash(set(s_rel.get(s, ())), s_items, s_to_t)
+            t_side = unique_by_hash(set(t_rel.get(t, ())), t_items, t_to_s)
+            for h in sorted(s_side.keys() & t_side.keys()):
+                if s_side[h] not in s_to_t and t_side[h] not in t_to_s:
+                    pair(s_side[h], t_side[h], "callgraph")
+            if not s_sigs:
+                continue
+            s_open = [
+                s_sigs[a] for a in sorted(set(s_rel.get(s, ()))) if a in s_sigs and a not in s_to_t
+            ]
+            t_open = [
+                t_sigs[a] for a in sorted(set(t_rel.get(t, ()))) if a in t_sigs and a not in t_to_s
+            ]
+            if s_open and t_open:
+                for m in match_fuzzy(s_open, t_open, NEIGHBOUR_THRESHOLD):
+                    a, b = m["source"]["address"], m["target"]["address"]
+                    if (
+                        m["score"] < threshold
+                        and len(context(a, s_graph, s_to_t) & context(b, t_graph, None))
+                        < MIN_SUPPORT
+                    ):
+                        continue
+                    pair(a, b, "callgraph", m["score"])
+
+    def context(a: str, graph, to_other: dict[str, str] | None) -> frozenset:
+        keys = set()
+        for rel, edges in zip(("callee", "caller"), graph, strict=True):
+            for n in edges.get(a, ()):
+                mapped = to_other.get(n) if to_other is not None else (n if n in t_to_s else None)
+                if mapped is not None:
+                    keys.add((rel, mapped))
+        return frozenset(keys)
+
+    def refine() -> bool:
+        s_groups: dict[str, list[str]] = defaultdict(list)
+        t_groups: dict[str, list[str]] = defaultdict(list)
+        for a, i in s_items.items():
+            s_groups[i["hash"]].append(a)
+        for a, i in t_items.items():
+            t_groups[i["hash"]].append(a)
+        found = False
+        for h in sorted(s_groups.keys() & t_groups.keys()):
+            ss, ts = s_groups[h], t_groups[h]
+            if len(ss) == 1 and len(ts) == 1:
+                continue  # unique: match_unique's, or deliberately left alone
+            s_open = [a for a in ss if a not in s_to_t]
+            t_open = [a for a in ts if a not in t_to_s]
+            if not s_open or not t_open:
+                continue
+            if len(s_open) == 1 and len(t_open) == 1:
+                if len(s_open) < len(ss) and len(ss) == len(ts):
+                    pair(s_open[0], t_open[0], "callgraph")
+                    found = True
+                continue
+            s_keys = defaultdict(list)
+            t_keys = defaultdict(list)
+            for a in s_open:
+                s_keys[context(a, s_graph, s_to_t)].append(a)
+            for a in t_open:
+                t_keys[context(a, t_graph, None)].append(a)
+            for key in s_keys.keys() & t_keys.keys():
+                if key and len(s_keys[key]) == 1 and len(t_keys[key]) == 1:
+                    pair(s_keys[key][0], t_keys[key][0], "callgraph")
+                    found = True
+        return found
+
+    while True:
+        while queue:
+            neighbours(*queue.pop())
+        if not refine():
+            return new
+
+
 def _ratio(a: float, b: float) -> float:
     return 1.0 if a == b else 1.0 - abs(a - b) / max(a, b)
 
@@ -290,6 +449,7 @@ async def find_matches(
     source_names: str,
     target_names: str,
     threshold: float,
+    callgraph: bool = True,
 ) -> dict:
     """Exact (unique-hash) matches, plus fuzzy ones for algorithm="fuzzy"."""
     if algorithm in VT_ALGORITHMS:
@@ -303,6 +463,8 @@ async def find_matches(
     for m in matches:
         m["method"] = "exact"
     fuzzy_count = 0
+    s_sigs: list[dict] = []
+    t_sigs: list[dict] = []
     if algorithm == "fuzzy":
         done_s = {m["source"]["address"] for m in matches}
         done_t = {m["target"]["address"] for m in matches}
@@ -318,7 +480,14 @@ async def find_matches(
         ]
         fuzzy = match_fuzzy(s_sigs, t_sigs, threshold)
         fuzzy_count = len(fuzzy)
-        matches = sorted(matches + fuzzy, key=lambda m: m["target"]["address"])
+        matches = matches + fuzzy
+    propagated = []
+    if callgraph:
+        s_graph = (await _call(pool, source_db, "_call_graph", {}))["callees"]
+        t_graph = (await _call(pool, target_db, "_call_graph", {}))["callees"]
+        sigs = (s_sigs, t_sigs) if algorithm == "fuzzy" else None
+        propagated = propagate(matches, source, target, s_graph, t_graph, sigs, threshold)
+    matches = sorted(matches + propagated, key=lambda m: m["target"]["address"])
     return {
         "matches": matches,
         "ambiguous": ambiguous,
@@ -326,6 +495,7 @@ async def find_matches(
         "source_hashed": len(source),
         "target_hashed": len(target),
         "fuzzy": fuzzy_count,
+        "callgraph": len(propagated),
         "source_items": source,
         "target_items": target,
     }
@@ -544,6 +714,13 @@ def register_matching_tools(mcp: FastMCP, pool: WorkerPoolProvider) -> None:
             Field(description='Which target functions to match. Example: "unnamed"'),
         ] = "all",
         threshold: Threshold = DEFAULT_THRESHOLD,
+        callgraph: Annotated[
+            bool,
+            Field(
+                description="Also pair the neighbours of matched pairs by call graph "
+                "(not vt/bsim, which do their own). Example: true"
+            ),
+        ] = True,
         offset: Annotated[int, Field(ge=0, description="Skip this many matches. Example: 0")] = 0,
         limit: Annotated[
             int, Field(ge=1, le=5000, description="Most matches to return. Example: 200")
@@ -552,14 +729,16 @@ def register_matching_tools(mcp: FastMCP, pool: WorkerPoolProvider) -> None:
         """Find the same functions in two open databases (e.g. two builds).
 
         Read-only. Use before propagate_documentation to see what would match.
-        A hash counts only when it occurs exactly once in each database;
-        repeated hashes are counted in ambiguous and never matched. fuzzy adds
-        one-to-one similarity matches for the rest, each at least threshold and
-        clearly ahead of its next-best candidate. Returns {algorithm, matched,
-        fuzzy, matches: [{source: {address, name}, target: {address, name,
-        is_default_name}, method, hash | score, second_best | correlators}] (one page, by
-        target address), has_more, ambiguous, source_too_small, source_hashed,
-        target_hashed}.
+        A hash counts only when it occurs exactly once in each database
+        (repeats are counted in ambiguous). fuzzy adds one-to-one similarity
+        matches, each at least threshold and clearly ahead of its next-best.
+        callgraph then pairs the callers and callees of matched pairs (method
+        "callgraph"): by a hash unique among them, and with fuzzy by similarity
+        among them; on a large library this doubled fuzzy's recall. Returns
+        {algorithm, matched, fuzzy, callgraph, matches: [{source: {address, name},
+        target: {address, name, is_default_name}, method, hash | score,
+        second_best | correlators}] (one page, by target address), has_more,
+        ambiguous, source_too_small, source_hashed, target_hashed}.
         """
         found = await find_matches(
             pool,
@@ -569,12 +748,14 @@ def register_matching_tools(mcp: FastMCP, pool: WorkerPoolProvider) -> None:
             source_names,
             target_names,
             threshold,
+            callgraph,
         )
         matches = found["matches"]
         return {
             "algorithm": algorithm,
             "matched": len(matches),
             "fuzzy": found["fuzzy"],
+            "callgraph": found.get("callgraph", 0),
             "matches": matches[offset : offset + limit],
             "has_more": offset + limit < len(matches),
             "ambiguous": found["ambiguous"],

@@ -10,6 +10,7 @@ from re_mcp_ghidra.matching import (
     classify_changes,
     match_fuzzy,
     match_unique,
+    propagate,
     similarity,
     unmatched,
 )
@@ -178,3 +179,119 @@ def test_callees_compare_through_the_match_not_their_names():
     changed, identical = classify_changes(matches, src, dst)
     assert identical == 1
     assert [c["target"]["address"] for c in changed] == ["0x40"]
+
+
+def _pairs(found: list[dict]) -> list[tuple[str, str]]:
+    return sorted((m["source"]["address"], m["target"]["address"]) for m in found)
+
+
+def _seeded(src, tgt, s_graph, t_graph):
+    seeds, _, _ = match_unique(src, tgt)
+    return seeds, propagate(seeds, src, tgt, s_graph, t_graph)
+
+
+def test_callgraph_pairs_neighbours_whose_hash_repeats_elsewhere():
+    # "dup" occurs twice on each side, so match_unique leaves it; each copy is the
+    # only "dup" called by a uniquely matched parent.
+    src = [_h("0x10", "p1"), _h("0x11", "p2"), _h("0x12", "dup"), _h("0x13", "dup")]
+    tgt = [_h("0x20", "p1"), _h("0x21", "p2"), _h("0x22", "dup"), _h("0x23", "dup")]
+    seeds, found = _seeded(
+        src,
+        tgt,
+        {"0x10": ["0x13"], "0x11": ["0x12"]},
+        {"0x20": ["0x22"], "0x21": ["0x23"]},
+    )
+    assert len(seeds) == 2
+    assert _pairs(found) == [("0x12", "0x23"), ("0x13", "0x22")]
+    assert {m["method"] for m in found} == {"callgraph"}
+
+
+def test_callgraph_follows_callers_and_chains():
+    # leaf (unique) -> its caller "mid" (ambiguous) -> mid's caller "top" (ambiguous).
+    src = [_h("0x10", "leaf"), _h("0x11", "mid"), _h("0x12", "mid"), _h("0x13", "top")]
+    src += [_h("0x14", "top")]
+    tgt = [_h("0x20", "leaf"), _h("0x21", "mid"), _h("0x22", "mid"), _h("0x23", "top")]
+    tgt += [_h("0x24", "top")]
+    _, found = _seeded(
+        src,
+        tgt,
+        {"0x12": ["0x10"], "0x14": ["0x12"]},
+        {"0x21": ["0x20"], "0x23": ["0x21"]},
+    )
+    # The other mid and top pair last: the only ones left of balanced groups.
+    assert _pairs(found) == [
+        ("0x11", "0x22"),
+        ("0x12", "0x21"),
+        ("0x13", "0x24"),
+        ("0x14", "0x23"),
+    ]
+
+
+def test_callgraph_leaves_a_neighbourhood_tie_alone():
+    # The matched parent calls two functions with the same hash on each side.
+    src = [_h("0x10", "p"), _h("0x11", "dup"), _h("0x12", "dup")]
+    tgt = [_h("0x20", "p"), _h("0x21", "dup"), _h("0x22", "dup")]
+    _, found = _seeded(src, tgt, {"0x10": ["0x11", "0x12"]}, {"0x20": ["0x21", "0x22"]})
+    assert found == []
+
+
+def test_callgraph_unbalanced_group_keeps_its_last_member_unpaired():
+    # Three source copies, two target copies: after context pairs one, 2 vs 1 is left.
+    src = [_h("0x10", "p"), _h("0x11", "dup"), _h("0x12", "dup"), _h("0x13", "dup")]
+    tgt = [_h("0x20", "p"), _h("0x21", "dup"), _h("0x22", "dup")]
+    _, found = _seeded(src, tgt, {"0x10": ["0x11"]}, {"0x20": ["0x22"]})
+    assert _pairs(found) == [("0x11", "0x22")]
+
+
+def test_callgraph_ignores_unhashed_and_matched_functions():
+    src = [_h("0x10", "p"), _h("0x11", None), _h("0x12", "q")]
+    tgt = [_h("0x20", "p"), _h("0x21", None), _h("0x22", "q")]
+    seeds, found = _seeded(src, tgt, {"0x10": ["0x11", "0x12"]}, {"0x20": ["0x21", "0x22"]})
+    assert _pairs(seeds) == [("0x10", "0x20"), ("0x12", "0x22")]
+    assert found == []
+
+
+def _neighbour_sig(address: str, blocks: list[str]) -> dict:
+    return {
+        "address": address,
+        "name": f"FUN_{address[2:]}",
+        "is_default_name": True,
+        "instructions": 40,
+        "blocks": 4,
+        "edges": 4,
+        "calls": 0,
+        "callees": [],
+        "strings": [],
+        "constants": [],
+        "block_hashes": blocks,
+    }
+
+
+def _changed_child(parents: int, child_blocks: list[str]):
+    """A child whose hash changed, called by `parents` uniquely matched parents."""
+    src = [_h(f"0x1{i}", f"p{i}") for i in range(parents)] + [_h("0x30", "old")]
+    tgt = [_h(f"0x2{i}", f"p{i}") for i in range(parents)] + [_h("0x40", "new")]
+    s_graph = {f"0x1{i}": ["0x30"] for i in range(parents)}
+    t_graph = {f"0x2{i}": ["0x40"] for i in range(parents)}
+    seeds, _, _ = match_unique(src, tgt)
+    sigs = ([_neighbour_sig("0x30", ["a", "b", "c", "d"])], [_neighbour_sig("0x40", child_blocks)])
+    return propagate(seeds, src, tgt, s_graph, t_graph, sigs, 0.75)
+
+
+def test_neighbour_similarity_pairs_a_changed_callee():
+    found = _changed_child(1, ["a", "b", "c", "x"])  # score 0.85: over threshold
+    assert _pairs(found) == [("0x30", "0x40")]
+    assert found[0]["method"] == "callgraph" and found[0]["score"] >= 0.75
+
+
+def test_low_neighbour_score_needs_two_agreeing_neighbours():
+    # Score 0.55: under the global threshold, over NEIGHBOUR_THRESHOLD.
+    assert _changed_child(1, ["a", "x", "y", "z"]) == []
+    assert _pairs(_changed_child(2, ["a", "x", "y", "z"])) == [("0x30", "0x40")]
+
+
+def test_no_signatures_no_similarity():
+    src = [_h("0x10", "p"), _h("0x30", "old")]
+    tgt = [_h("0x20", "p"), _h("0x40", "new")]
+    seeds, _, _ = match_unique(src, tgt)
+    assert propagate(seeds, src, tgt, {"0x10": ["0x30"]}, {"0x20": ["0x40"]}) == []

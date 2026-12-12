@@ -124,6 +124,14 @@ async def _scenario(work: Path) -> dict[str, Any]:
             algorithm="fuzzy",
             limit=5000,
         )
+        out["fuzzy_no_callgraph"] = await call(
+            "match_functions",
+            source_database=src,
+            target_database=dst,
+            algorithm="fuzzy",
+            callgraph=False,
+            limit=5000,
+        )
         out["programs"] = await call(
             "diff_programs", source_database=src, target_database=dst, limit=5000
         )
@@ -252,3 +260,12 @@ def test_diff_strings(run):
     assert {"value": run["new_string"], "count": 1} in changed["added"]
     assert {"value": run["string"]["value"], "count": 1} in changed["removed"]
     assert changed["added_total"] == 1 and changed["removed_total"] == 1
+
+
+def test_callgraph_count_and_switch(run):
+    on, off = run["fuzzy"], run["fuzzy_no_callgraph"]
+    assert on["callgraph"] == sum(1 for m in on["matches"] if m["method"] == "callgraph"), on
+    assert off["callgraph"] == 0, off
+    assert all(m["method"] != "callgraph" for m in off["matches"]), off
+    # The pairs callgraph adds come on top of the others, never instead of them.
+    assert on["matched"] == off["matched"] + on["callgraph"], (on["matched"], off["matched"])

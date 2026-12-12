@@ -762,6 +762,14 @@ PORT:
    subsection (ObjC / Swift metadata analyzers and dyld-cache extract loaders ship in
    12.2).
 
+Status 2026-12-12: 1 PORTED (emulate_function stack arguments, `memory` presets,
+`memory_written`; design.md "Stack arguments, memory presets, written memory"; skill
+recipe "Checking a rewrite against the original"). 2 and 3 PORTED together as
+`match_functions(callgraph=true)` (matching-measurements.md "Call-graph propagation"):
+neighbourhood hash pairing and context refinement of ambiguous groups found almost
+nothing; similarity among neighbours (fuzzy) doubled recall on libsqlite3 (0.437 ->
+0.847) at precision 0.994. 4: see below.
+
 MAYBE (measurement named in the report): reconstruction check by callee/string/constant
 sets; drcov coverage import; stack-string recovery against FLOSS; a control-flow-
 flattening dispatcher metric (OLLVM .so vs unflattened); a YARA extra (hits beyond capa,

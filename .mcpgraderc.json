@@ -41,6 +41,11 @@
     },
     {
       "rule": "S007",
+      "tool": "match_functions",
+      "reason": "Two databases, then independent optional settings (algorithm, which names on each side, threshold, callgraph, offset, limit), each with a default; a call usually gives two or three."
+    },
+    {
+      "rule": "S007",
       "tool": "open_database",
       "reason": "Only file_path is required; the rest (run_auto_analysis, analysis_timeout_s, keep_open, database_id, force_new, language, compiler_spec, program) are independent options for separate cases (deadline, raw firmware, projects). Folding them into one object parameter makes them harder to fill."
     }

@@ -182,6 +182,47 @@ Rule check over all six measurements (bsim recall higher at precision >= fuzzy's
 liblzma far (both versions) and close (12.2); fails liblzma close on 12.0.3 by one pair
 and sqlite (0.993 vs 0.998); across compilers fuzzy returns nothing to compare.
 
+## Call-graph propagation (Ghidra 12.2, 2026-12-12)
+
+From the awesome-list survey (BinDiff `differ.cc` reruns its matchers on the
+unmatched neighbours of matched pairs; ours had propagation only in vt / bsim, which
+clear the target's undo history). `matching.propagate`, on by default
+(`callgraph=true`) for every non-VT algorithm:
+
+1. For each matched pair, its unmatched callees (then callers) whose hash is unique
+   among that pair's neighbours on each side are paired. New pairs are queued.
+2. Globally ambiguous hash groups are refined: members whose matched callers and
+   callees map onto each other, and the last member on each side of a balanced group.
+3. fuzzy only: the neighbours no hash pairs are scored by `similarity` among that
+   pair's neighbours (match_fuzzy, margin 0.05), cut at NEIGHBOUR_THRESHOLD 0.35. A pair
+   under the global threshold (0.75) also needs 2 matched neighbours that agree.
+
+Same harness, corpus and truth as above (12.2, FDE restore). Precision / recall:
+
+| fuzzy | callgraph off | steps 1-2 only | final |
+|---|---|---|---|
+| liblzma 5.4.1 -> 5.8.1 (267) | 0.987 / 0.281 | 0.987 / 0.285 | 0.994 / 0.663 |
+| liblzma 5.8.1 -> 5.8.4 (296) | 1.000 / 0.216 | 1.000 / 0.216 | 1.000 / 0.466 |
+| libsqlite3 3.40.1 -> 3.46.1 (2031) | 0.998 / 0.437 | - | 0.994 / 0.847 |
+
+- fid_specific (propagate_documentation's default) is unchanged by callgraph: liblzma
+  0.026 / 0.145 recall at precision 1.0, libsqlite3 0.993 / 0.071, the same pairs.
+- Steps 1-2 alone change almost nothing: a function that changed between builds also
+  changed its hash, so its neighbourhood rarely holds an identical-hash twin that was
+  not unique globally. The gain is step 3.
+- The cut, from runs without the support rule. On liblzma every neighbourhood pair was
+  correct down to 0.35 (far 0.813 / close 0.655 recall); the first wrong one scored
+  0.331. On libsqlite3, right/wrong by score: >= 0.35 938/10, >= 0.5 755/6, >= 0.6
+  526/3, so no cut alone is clean. The support rule at 0.35: 833 right, 9 wrong (no
+  support rule: 0.984 precision). The 9 left are btree / fts5 / rtree helpers
+  (`sqlite3BtreeBeginTrans`, `sqlite3WalFindFrame`, `fts5RollbackMethod`, ...), four
+  of them at 0.58-0.61.
+- Against the others on libsqlite3: bsim 0.993 / 0.941, vt 0.996 / 0.795 (both clear
+  the target's undo history). fuzzy + callgraph is at bsim's precision and keeps the
+  history. Propagation adds no measurable time: 59 s against 104 s for fuzzy alone in
+  the same session (global scoring runs first either way; timings on this shared
+  machine are noisy).
+
 ## Decisions
 
 - **2026-11-29: bsim is the recommended engine for changed functions; fid_specific stays
