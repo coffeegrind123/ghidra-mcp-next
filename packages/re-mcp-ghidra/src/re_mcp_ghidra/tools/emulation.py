@@ -24,6 +24,9 @@ adler32 on i386 (all on the stack) return what zlib does. On PE, imports are
 called through unbound IAT slots, so the callee comes from the instruction's
 reference; with its stdcall purge popped, 38 of 41 SysWOW64 functions that call
 stdcall imports end with the stack balanced, 25 without.
+
+It runs on PcodeEmulator (re_mcp_ghidra.emulator), not the deprecated
+EmulatorHelper, which stopped at every x86 lock prefix (the LOCK userop).
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
 from re_mcp_ghidra import cancel
+from re_mcp_ghidra.emulator import EmulationError, ProgramEmulator
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
     ANNO_READ_ONLY,
@@ -226,16 +230,15 @@ def _purge(target) -> int:
     return purge if 0 < purge < _MAX_PURGE else 0
 
 
-def _unbalanced(emu, space, size: int, order: str) -> str | None:
+def _unbalanced(emu: ProgramEmulator, size: int, order: str) -> str | None:
     """At the outermost return, the return address must be on top of the stack.
 
     When it is not, a stubbed call popped more or fewer argument bytes than the
     real callee would (an x86 stdcall import Ghidra has no signature for), and
     anything the function read from the stack afterwards is suspect.
     """
-    sp = int(str(emu.readRegister(emu.getStackPointerRegister())))
-    raw = bytes(b & 0xFF for b in emu.readMemory(space.getAddress(sp), size))
-    top = int.from_bytes(raw, order)
+    sp = emu.read_register(emu.stack_pointer)
+    top = int.from_bytes(emu.read_memory(sp, size), order)
     if top == _RETURN:
         return None
     return (
@@ -306,8 +309,6 @@ def register(mcp: FastMCP) -> None:
         result. The program is never changed. Returns {value, stopped, buffers,
         memory_written, stubbed_calls, error, steps, ...}.
         """
-        from ghidra.app.emulator import EmulatorHelper  # noqa: PLC0415
-        from ghidra.program.model.address import AddressSet  # noqa: PLC0415
         from ghidra.program.model.data import Undefined  # noqa: PLC0415
 
         program = session.program
@@ -369,7 +370,7 @@ def register(mcp: FastMCP) -> None:
                         error_type="InvalidArgument",
                     )
             presets.append((start, data))
-        emu = EmulatorHelper(program)
+        emu = ProgramEmulator(program)
         try:
             placed: list[tuple[int, int, int]] = []
             cursor = _SCRATCH
@@ -378,12 +379,12 @@ def register(mcp: FastMCP) -> None:
                 if data is None:
                     values.append(int(arg.value) & ((1 << (8 * size)) - 1))
                     continue
-                emu.writeMemory(space.getAddress(cursor), data)
+                emu.write_memory(cursor, data)
                 placed.append((i, cursor, len(data)))
                 values.append(cursor)
                 cursor += (len(data) + 0xF) & ~0xF
             for start, data in presets:
-                emu.writeMemory(space.getAddress(start), data)
+                emu.write_memory(start, data)
 
             # Ghidra's stack offsets count from the stack pointer at entry, where a
             # pushed return address sits at offset 0 (x86) and arguments above it.
@@ -396,22 +397,22 @@ def register(mcp: FastMCP) -> None:
             pushed = 0 if link is not None else size
             sp = _STACK_TOP - ((max(stack_end - pushed, 0) + 0xF) & ~0xF) - pushed
             if link is not None:
-                emu.writeRegister(link, _RETURN)
+                emu.write_register(link, _RETURN)
             else:
-                emu.writeMemory(space.getAddress(sp), _RETURN.to_bytes(size, order))
-            emu.writeRegister(emu.getStackPointerRegister(), sp)
+                emu.write_memory(sp, _RETURN.to_bytes(size, order))
+            emu.write_register(emu.stack_pointer, sp)
             for v, st in zip(values, storage[1:], strict=False):
                 if st.isRegisterStorage():
-                    emu.writeRegister(st.getRegister(), v)
+                    emu.write_register(st.getRegister(), v)
                     continue
                 width = int(st.size())
-                emu.writeMemory(
-                    space.getAddress(sp + int(st.getStackOffset())),
+                emu.write_memory(
+                    sp + int(st.getStackOffset()),
                     (v & ((1 << (8 * width)) - 1)).to_bytes(width, order),
                 )
-            emu.writeRegister(emu.getPCRegister(), func.getEntryPoint().getOffset())
+            emu.set_pc(func.getEntryPoint().getOffset())
             # After the setup writes, so only the run's own writes are tracked.
-            emu.enableMemoryWriteTracking(True)
+            emu.start_tracking()
 
             fm = program.getFunctionManager()
 
@@ -425,11 +426,10 @@ def register(mcp: FastMCP) -> None:
             steps = 0
             depth = 0
             stopped, error = "step_limit", None
-            monitor = cancel.job_monitor()
             while steps < max_steps:
                 if steps % 4096 == 0:
                     cancel.check()
-                before = emu.getExecutionAddress()
+                before = emu.pc
                 ins = listing.getInstructionAt(before)
                 flow = ins.getFlowType() if ins is not None else None
                 returning = flow is not None and flow.isTerminal() and not flow.isCall()
@@ -440,13 +440,15 @@ def register(mcp: FastMCP) -> None:
                 if returning and depth == 0 and ins.getDelaySlotDepth() == 0:
                     stopped = "returned"
                     if link is None:
-                        error = _unbalanced(emu, space, size, order)
+                        error = _unbalanced(emu, size, order)
                     break
-                if not emu.step(monitor):
-                    stopped, error = "error", str(emu.getLastError())
+                try:
+                    emu.step()
+                except EmulationError as e:
+                    stopped, error = "error", str(e)
                     break
                 steps += 1
-                pc = emu.getExecutionAddress()
+                pc = emu.pc
                 if pc.getOffset() == _RETURN:
                     stopped = "returned"
                     break
@@ -460,7 +462,7 @@ def register(mcp: FastMCP) -> None:
                 if real is not None and not real.isExternal() and _loaded(real.getEntryPoint()):
                     # A PLT stub of a function in this program (a shared library
                     # calling its own export): go where the loader would send it.
-                    emu.writeRegister(emu.getPCRegister(), real.getEntryPoint().getOffset())
+                    emu.set_pc(real.getEntryPoint().getOffset())
                     target, pc = real, real.getEntryPoint()
                 # A tail call (a terminal call) pushes no frame: its callee returns
                 # straight to our caller.
@@ -479,15 +481,14 @@ def register(mcp: FastMCP) -> None:
                 )
                 if link is not None:
                     # Thumb's bl leaves the mode bit in lr; the PC takes the address.
-                    back = int(str(emu.readRegister(link))) & ~thumb_bit
+                    back = emu.read_register(link) & ~thumb_bit
                 else:
-                    csp = int(str(emu.readRegister(emu.getStackPointerRegister())))
-                    raw = bytes(b & 0xFF for b in emu.readMemory(space.getAddress(csp), size))
-                    back = int.from_bytes(raw, order)
+                    csp = emu.read_register(emu.stack_pointer)
+                    back = int.from_bytes(emu.read_memory(csp, size), order)
                     # A callee-pops convention (x86 stdcall) also drops its arguments.
-                    emu.writeRegister(emu.getStackPointerRegister(), csp + size + _purge(target))
-                emu.writeRegister(return_reg, 0)
-                emu.writeRegister(emu.getPCRegister(), back)
+                    emu.write_register(emu.stack_pointer, csp + size + _purge(target))
+                emu.write_register(return_reg, 0)
+                emu.set_pc(back)
                 if tail:
                     depth -= 1
                 if back == _RETURN:
@@ -496,10 +497,10 @@ def register(mcp: FastMCP) -> None:
 
             value = None
             if stopped == "returned" and return_reg is not None:
-                value = format_address(int(str(emu.readRegister(return_reg))))
+                value = format_address(emu.read_register(return_reg))
             buffers = []
             for i, start, length in placed:
-                raw = bytes(b & 0xFF for b in emu.readMemory(space.getAddress(start), length))
+                raw = emu.read_memory(start, length)
                 buffers.append(
                     BufferOut(
                         argument=i,
@@ -511,7 +512,7 @@ def register(mcp: FastMCP) -> None:
 
             # The stack and the buffer arguments are reported elsewhere (or are the
             # run's own scratch); what is left is the function's effect on memory.
-            written = AddressSet(emu.getTrackedMemoryWriteSet())
+            written = emu.written()
             own = [(_STACK_TOP - _STACK_SIZE, 2 * _STACK_SIZE)]
             own += [(start, length) for _, start, length in placed]
             for start, length in own:
@@ -520,13 +521,13 @@ def register(mcp: FastMCP) -> None:
             memory_written = []
             for r in ranges[:_MAX_WRITTEN_RANGES]:
                 start = r.getMinAddress()
-                raw = emu.readMemory(start, min(int(r.getLength()), _MAX_WRITTEN_SHOWN))
+                raw = emu.read_memory(start, min(int(r.getLength()), _MAX_WRITTEN_SHOWN))
                 memory_written.append(
                     WrittenRange(
                         address=format_address(start.getOffset()),
                         size=int(r.getLength()),
                         name=_name_at(program, start),
-                        hex=bytes(b & 0xFF for b in raw).hex(),
+                        hex=raw.hex(),
                     )
                 )
             return EmulateResult(
@@ -535,7 +536,7 @@ def register(mcp: FastMCP) -> None:
                 stopped=stopped,
                 value=value,
                 steps=steps,
-                pc=format_address(emu.getExecutionAddress().getOffset()),
+                pc=format_address(emu.pc.getOffset()),
                 error=error,
                 stubbed_calls=stubbed,
                 buffers=buffers,
