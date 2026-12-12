@@ -173,3 +173,36 @@ jobs:
         with:
           name: apihash-fixture
           path: tests/live/fixtures/apihash/apihash.exe
+
+  emucall:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build stack-argument and global-memory targets (x86-64 ELF, i386 PE)
+        working-directory: tests/live/fixtures/emucall
+        run: |
+          set -eux
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          LINK=$(ls /usr/bin/lld-link* 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$LINK" ] || ! command -v ld.lld; then sudo apt-get update && sudo apt-get install -y lld llvm; LINK=$(ls /usr/bin/lld-link* | sort -V | tail -1); fi
+          DLLTOOL=$(ls /usr/bin/llvm-dlltool* /usr/lib/llvm-*/bin/llvm-dlltool 2>/dev/null | sort -V | tail -1)
+          "$CC" -O1 -fPIC -shared -nostdlib -fuse-ld=lld -Wl,--build-id=none \
+            -o emucall_x64.so emucall.c
+          # Sleep@4 imported by its plain name, as kernel32 exports it.
+          printf 'LIBRARY kernel32.dll\nEXPORTS\nSleep@4\n' > k32.def
+          "$DLLTOOL" -m i386 -k -d k32.def -l k32.lib
+          "$CC" --target=i686-pc-windows-msvc -O1 -fomit-frame-pointer -fno-stack-protector \
+            -mno-stack-arg-probe -ffreestanding -c emucall.c -o emucall.obj
+          "$LINK" /dll /noentry /nodefaultlib /Brepro /safeseh:no /machine:x86 \
+            /out:emucall_x86.dll emucall.obj k32.lib
+          readelf --dyn-syms -W emucall_x64.so | grep -E 'FUNC|OBJECT'
+          objdump -d --no-show-raw-insn emucall_x64.so | sed -n '/<sum8>:/,/^$/p'
+          llvm-objdump -p emucall_x86.dll | sed -n '/Export Table/,/^$/p;/Import/,/^$/p' || true
+          llvm-objdump -d --no-show-raw-insn emucall_x86.dll | sed -n '/purge_caller/,/^$/p' || true
+          sha256sum emucall_x64.so emucall_x86.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emucall-fixture
+          path: |
+            tests/live/fixtures/emucall/emucall_x64.so
+            tests/live/fixtures/emucall/emucall_x86.dll
