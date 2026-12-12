@@ -1151,15 +1151,54 @@ Measured (12.2):
   The rest: one calls ApiSetQueryApiSetPresence (unknown purge, flagged), and two
   stop on `Unimplemented CALLOTHER pcodeop`, LOCK (x86 `lock` prefix) and swi
   (`int 0x29`).
-- **Open: LOCK.** EmulatorHelper runs CALLOTHER LOCK/UNLOCK only through a
-  registered `BreakCallBack`. That is a Java class, and JPype cannot subclass a
-  Java class, only implement interfaces. Ghidra ships no no-op subclass in the
-  Emulation jar, and x86's only emulation support is a userop library for the
-  newer `PcodeEmulator`. So atomic code (Interlocked*, `lock cmpxchg`) stops with
-  an error. Fixing it means moving to `PcodeEmulator`.
+- **LOCK** (fixed 2026-12-12, next section): EmulatorHelper runs CALLOTHER
+  LOCK/UNLOCK only through a registered `BreakCallBack`, a Java class JPype cannot
+  subclass, so atomic code stopped with an error.
 
 Fixture `emucall` (CI-built, x86-64 ELF and i386 PE DLL), test
 `test_emulate_stack_live.py`.
+
+### Function emulation on PcodeEmulator (2026-12-12)
+
+EmulatorHelper, DefaultEmulator and the `Emulator` interface are
+`@Deprecated(since = "12.1", forRemoval = true)`; Ghidra points at `PcodeEmulator`.
+`emulate_function` now runs on it through `re_mcp_ghidra/emulator.py`
+(`ProgramEmulator`), which keeps the tool's loop unchanged (step, read/write
+registers and memory, set the PC).
+
+- **No PcodeEmulationCallbacks.** JPype 1.5.2 fails on an interface's default
+  methods (`NoSuchMethodException ... emulatorCreated()void/invokeSpecial`: it looks
+  the method up without its argument), so a Python callbacks object must define all
+  22, and the emulator calls them per op. crc32_z over 2 KiB (8016 instructions):
+  EmulatorHelper 0.40 s, PcodeEmulator alone 0.6-1.05 s, with Python callbacks 3.4-3.8 s
+  (about 900k calls: dataWritten 232k, beforeStepOp/afterStepOp 200k each).
+- **Program bytes** are copied in up front (`getLoadedAndInitializedAddressSet`, libz
+  0.03 s). Unset bytes read as zero, as before. Decoding where nothing was loaded or
+  written is refused (PcodeEmulator would decode zeros: x86 `add [rax],al` forever).
+- **Written memory**: registers and temporaries live in the thread's local state, the
+  shared state holds memory only. A Python `PcodeStateCallbacks` (4 methods) set on
+  the shared piece's `cb` field by reflection (protected final in
+  AbstractLongOffsetPcodeExecutorStatePiece, same in 12.0.3 and 12.2) sees each memory
+  write: 14 calls for that run. A snapshot diff instead was tried and rejected: it
+  reported `counter` 100 -> 104 as one byte written, not four.
+- **LOCK/UNLOCK**: 12.2's x86 userop library (X86PcodeUseropLibraryFactory) defines
+  them as no-ops. 12.0.3 has none: `stepInstruction` throws, but the thread keeps the
+  frame with its index already past the failed op, so `finishInstruction()` resumes
+  after it and nothing runs twice (lock cmpxchg / xadd / inc measured on both).
+  Other missing userops (swi, cpuid) still stop the run, now as "Unimplemented
+  userop NAME at PC".
+- **Speed through the tool** (Debian libz 1.2.13, 12.2, warm second call): the small
+  zlib calls are unchanged (0.02-0.04 s); crc32_z over 16 KiB (63,248 steps) 1.86 s
+  before, 3.7-4.0 s now; adler32_z (58,506 steps) 1.54 s before, 2.8-3.3 s now. The cost
+  is PcodeEmulator's `stepInstruction`, not the tool's checks: caching the
+  "code is here" test per page changed nothing. All values match zlib.
+- AdaptedEmulator (PcodeEmulator behind the old Emulator interface, swappable into
+  EmulatorHelper by reflection) was not used: deprecated for removal with it, and on
+  12.0.3 it lacks the x86 library too.
+
+Test: `test_emulate_stack_live.py::test_lock_prefix` patches xor_out's counter update
+to `lock xadd` (x86-64 and i386): returns the old counter (100), counter written as
+68000000. Failed before on both; emulate live tests 16/16 on 12.2 and 12.0.3.
 
 ## Function ID and a BSim corpus (apply_function_id; corpus SKIPPED)
 
