@@ -768,7 +768,11 @@ recipe "Checking a rewrite against the original"). 2 and 3 PORTED together as
 `match_functions(callgraph=true)` (matching-measurements.md "Call-graph propagation"):
 neighbourhood hash pairing and context refinement of ambiguous groups found almost
 nothing; similarity among neighbours (fuzzy) doubled recall on libsqlite3 (0.437 ->
-0.847) at precision 0.994. 4: see below.
+0.847) at precision 0.994. 4 DONE in the skill (security-analysis.md "Windows: TLS
+callbacks, anti-debug, anti-VM" and "Apple binaries"): TLS labels and entry points read
+from Ghidra 12.2's TLSDataDirectory (cap 20 per array); PEB-read text measured on the
+apihash fixture (`GS:[0x60]`) and SysWOW64 findstr.exe (through `FS:[0x18]`); the Apple
+analyzers' names and defaults read from 12.2's source.
 
 MAYBE (measurement named in the report): reconstruction check by callee/string/constant
 sets; drcov coverage import; stack-string recovery against FLOSS; a control-flow-
