@@ -1100,6 +1100,67 @@ two internal calls, stubs `getenv` and `strtol` (GOT slots) and returns 1; crypt
 `use_sbox(1)` reads the program's S-box (0x7C); the ARMv7 Thumb JNI fixture's
 `scale(I)J` returns 42 for 14. Harness: `context/measure/emulate/`.
 
+### Stack arguments, memory presets, written memory (2026-12-12)
+
+From the awesome-list survey's PORT 1 (reagent checks rebuilt functions with a Unicorn
+harness that passes stack arguments, presets globals and diffs memory written).
+
+- **Stack arguments**: `getStorageLocations` gives each argument's stack offset,
+  counted from the stack pointer at entry (x86's pushed return address at 0). The
+  arguments sit above it and the stack below them is 16-byte aligned. Refused only
+  for negative offsets or more than 0x1000 bytes.
+- **`memory` presets** (`hex` / `text` / `value`+`size`) are written after the
+  program's bytes and before tracking starts, at any address the reserved emulator
+  ranges leave free, mapped or not. A pointer can be passed as a plain value and
+  its target preset.
+- **`memory_written`**: `EmulatorHelper.enableMemoryWriteTracking` after setup,
+  minus the stack range and the buffer arguments, in memory spaces only. Each
+  range is named by its label, or label+0xN inside data or a function.
+
+Fixed in the same pass, each found by these measurements:
+
+- **Tail calls**: Ghidra marks a tail jump to a function as a terminal call. A
+  followed one pushes no frame, so depth must not grow. A stubbed one returns past
+  its caller's frame, so depth must drop. Before the fix, zcalloc's `jmp malloc`
+  left depth one too high. The outermost `ret` then ran into the sentinel, which is
+  harmless on x86 and the fault the stop-before-return exists for on Thumb.
+- **PLT stubs of the program's own functions** (a shared library calling its own
+  export; i386 PIC zlib's `adler32` calls `adler32_z@plt`) were stubbed. They are
+  now followed to the thunked function, as the loader would.
+- **PE imports**: `call [IAT]` jumps to the unbound slot's contents (a name RVA),
+  so `getFunctionAt(pc)` found nothing: no name, no purge. The callee now comes
+  from the instruction's reference (one hop through pointer data, never through an
+  instruction).
+- **stdcall purge**: a stubbed callee pops `getStackPurgeSize()` bytes when Ghidra
+  knows it (known Win32 APIs: Sleep 4, CreateFileA 28). Unknown imports
+  (ApiSetQueryApiSetPresence, DbgPrint) report Integer.MAX_VALUE and pop nothing.
+  On stack-return targets, the stop before the outermost return checks that [sp]
+  holds the sentinel, and `error` warns when it does not.
+
+Measured (12.2):
+
+- Debian zlib 1.2.13 amd64 `deflateInit2_`: `stream_size` 112 as the 8th
+  (stack) argument returns Z_MEM_ERROR (-4) with malloc stubbed, and 111 returns
+  Z_VERSION_ERROR (-6). With `strm` passed as the value 0x30000000 and preset
+  there, `memory_written` shows its writes (msg at +0x30, zalloc/zfree/opaque at
+  +0x40).
+- i386 `crc32_z` (all on the stack): 0xA177CD94. i386 `adler32`: 0x579007FA
+  through the PLT.
+- SysWOW64 findstr.exe and version.dll: of the 41 functions that call a stdcall
+  import, run with four zero arguments, 38 end balanced (25 without the purge).
+  The rest: one calls ApiSetQueryApiSetPresence (unknown purge, flagged), and two
+  stop on `Unimplemented CALLOTHER pcodeop`, LOCK (x86 `lock` prefix) and swi
+  (`int 0x29`).
+- **Open: LOCK.** EmulatorHelper runs CALLOTHER LOCK/UNLOCK only through a
+  registered `BreakCallBack`. That is a Java class, and JPype cannot subclass a
+  Java class, only implement interfaces. Ghidra ships no no-op subclass in the
+  Emulation jar, and x86's only emulation support is a userop library for the
+  newer `PcodeEmulator`. So atomic code (Interlocked*, `lock cmpxchg`) stops with
+  an error. Fixing it means moving to `PcodeEmulator`.
+
+Fixture `emucall` (CI-built, x86-64 ELF and i386 PE DLL), test
+`test_emulate_stack_live.py`.
+
 ## Function ID and a BSim corpus (apply_function_id; corpus SKIPPED)
 
 Measured 2026-12-07 (12.2). Debian amd64 libsqlite3-0 3.34.1-3, 3.40.1-2+deb12u2,

@@ -6,7 +6,8 @@
 
 - gotcall (x86-64 ELF): main follows got_direct and got_loaded, whose imports
   (getenv, strtol through GOT slots) are stubbed to return 0, so main returns 1.
-- cryptotab (x86-64 ELF): use_sbox(1) reads the AES S-box from the program: 0x7c.
+- cryptotab (x86-64 ELF): use_sbox(1) reads the AES S-box from the program: 0x7c;
+  0x55 with aes_sbox[1] preset to 0x55.
 - jninatives_thumb (ARMv7 Thumb): widget_scale_int(env, self, 14) returns 42, with
   the return address in lr.
 """
@@ -56,6 +57,18 @@ async def _scenario(work: Path) -> dict[str, Any]:
         out["sbox"] = await rec.tool(
             "emulate_function", address="use_sbox", arguments=[{"value": 1}]
         )
+        out["preset"] = await rec.tool(
+            "emulate_function",
+            address="use_sbox",
+            arguments=[{"value": 1}],
+            memory=[{"address": "aes_sbox", "hex": "0055"}],
+        )
+        out["preset_overlap"] = await rec.tool(
+            "emulate_function",
+            address="use_sbox",
+            arguments=[{"value": 1}],
+            memory=[{"address": "0x7E000000", "value": 1}],
+        )
         out["buffer"] = await rec.tool(
             "emulate_function",
             address="use_sbox",
@@ -101,6 +114,13 @@ def test_reads_program_data(run):
     assert (sbox["stopped"], int(sbox["value"], 16)) == ("returned", 0x7C), sbox
 
 
+def test_memory_preset_overrides_program_data(run):
+    preset = _ok(run["preset"])
+    assert (preset["stopped"], int(preset["value"], 16)) == ("returned", 0x55), preset
+    # Presets are setup, not the run's writes; use_sbox writes nothing.
+    assert preset["memory_written"] == [] and preset["memory_written_ranges"] == 0, preset
+
+
 def test_buffers_come_back(run):
     buf = _ok(run["buffer"])
     assert buf["stopped"] == "returned", buf
@@ -122,3 +142,5 @@ def test_step_limit(run):
 def test_refusals(run):
     assert run["thunk"]["is_error"] and run["thunk"]["error_type"] == "InvalidArgument"
     assert run["bad"]["is_error"] and run["bad"]["error_type"] == "InvalidArgument"
+    overlap = run["preset_overlap"]
+    assert overlap["is_error"] and overlap["error_type"] == "InvalidArgument", overlap
