@@ -237,7 +237,7 @@ def propagate(
     new: list[dict] = []
     queue: list[tuple[str, str]] = sorted(s_to_t.items(), reverse=True)
 
-    def pair(s: str, t: str, how: str, score: float | None = None, hashed: bool = True) -> None:
+    def pair(s: str, t: str, how: str, score: float | None = None) -> None:
         s_to_t[s], t_to_s[t] = t, s
         queue.append((s, t))
         si, ti = s_names[s], t_names[t]
@@ -250,10 +250,10 @@ def propagate(
             },
             "method": how,
         }
-        if score is not None:
-            found["score"] = score
-        elif hashed:
+        if score is None:
             found["hash"] = si["hash"]
+        else:
+            found["score"] = score
         new.append(found)
 
     def unique_by_hash(addresses, items, done) -> dict[str, str]:
@@ -284,8 +284,10 @@ def propagate(
                     w = wrapper(a, b) if m["score"] < threshold else None
                     if w is not None:
                         if w in t_names:
-                            score = similarity(s_sigs[a], t_sigs[w]) if w in t_sigs else None
-                            pair(a, w, "callgraph", score, hashed=False)
+                            # A wrapper too short for a signature scores 0: next to
+                            # the body it lost, there is nothing left to compare.
+                            score = similarity(s_sigs[a], t_sigs[w]) if w in t_sigs else 0.0
+                            pair(a, w, "callgraph", score)
                         continue
                     if (
                         m["score"] < threshold
@@ -775,10 +777,9 @@ def register_matching_tools(mcp: FastMCP, pool: WorkerPoolProvider) -> None:
         among them (a function split into a wrapper and a new body pairs with the
         wrapper); on a large library this doubled fuzzy's recall. Returns
         {algorithm, matched, fuzzy, callgraph, matches: [{source: {address, name},
-        target: {address, name, is_default_name}, method, hash | score (neither
-        for a wrapper too small to score), second_best | correlators}] (one page,
-        by target address), has_more, ambiguous, source_too_small, source_hashed,
-        target_hashed}.
+        target: {address, name, is_default_name}, method, hash | score,
+        second_best | correlators}] (one page, by target address), has_more,
+        ambiguous, source_too_small, source_hashed, target_hashed}.
         """
         found = await find_matches(
             pool,
