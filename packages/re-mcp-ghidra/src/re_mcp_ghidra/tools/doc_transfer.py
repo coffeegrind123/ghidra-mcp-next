@@ -512,10 +512,12 @@ def register(mcp: FastMCP) -> None:
         scores the pairs. Features: instruction, block, edge and call counts,
         callee identities (names for named callees, a Function ID hash for
         unnamed ones), referenced strings, small constants, and block hashes
-        that ignore addresses. Thunks and externals are skipped; offset and
-        limit count functions, so a page can hold fewer items. Returns {items:
-        [{address, name, is_default_name, instructions, blocks, edges, calls,
-        callees, strings, constants, block_hashes}], total, offset, limit,
+        that ignore addresses, BinDiff's MD index of the control-flow graph
+        (null without edges) and a hash of the mnemonic counts. Thunks and
+        externals are skipped; offset and limit count functions, so a page can
+        hold fewer items. Returns {items: [{address, name, is_default_name,
+        instructions, blocks, edges, calls, callees, strings, constants,
+        block_hashes, md_index, mnemonic_hash}], total, offset, limit,
         has_more}.
         """
         funcs = []
@@ -681,6 +683,7 @@ def function_signature(func) -> dict[str, Any]:
     """The feature vector match_functions(algorithm="fuzzy") scores."""
     import hashlib  # noqa: PLC0415
 
+    from re_mcp_ghidra.matching import md_index  # noqa: PLC0415
     from re_mcp_ghidra.tools.program_analysis import _blocks, _normalised  # noqa: PLC0415
 
     program = session.program
@@ -731,7 +734,21 @@ def function_signature(func) -> dict[str, Any]:
         "strings": sorted(strings),
         "constants": sorted(constants),
         "block_hashes": sorted(block_hashes),
+        "md_index": md_index(succ),
+        "mnemonic_hash": _mnemonic_hash(insns),
     }
+
+
+def _mnemonic_hash(insns) -> str | None:
+    """Hash of the sorted mnemonic counts (BinDiff's prime signature, collision-free)."""
+    import hashlib  # noqa: PLC0415
+    from collections import Counter  # noqa: PLC0415
+
+    if not insns:
+        return None
+    counts = Counter(str(i.getMnemonicString()) for i in insns)
+    text = ";".join(f"{m}={n}" for m, n in sorted(counts.items()))
+    return hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:16]
 
 
 def _is_builtin(dt) -> bool:

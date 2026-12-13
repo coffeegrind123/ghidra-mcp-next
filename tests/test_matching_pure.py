@@ -6,10 +6,15 @@
 
 from __future__ import annotations
 
+import math
+
 from re_mcp_ghidra.matching import (
     classify_changes,
     match_fuzzy,
+    match_md_index,
+    match_mnemonics,
     match_unique,
+    md_index,
     propagate,
     similarity,
     unmatched,
@@ -337,6 +342,59 @@ def test_a_grown_caller_is_not_taken_for_a_wrapper():
     assert _pairs(found) == [("0x30", "0x40")]
 
 
+def test_md_index_follows_bindiff():
+    # Diamond 0 -> 1, 2 -> 3. BFS levels 0, 1, 1, 2; edge (in_s, out_s, in_t, out_t,
+    # lvl_s, lvl_t) weighted by sqrt(2, 3, 5, 7, 11, 13), each edge adds 1/sum.
+    w = [math.sqrt(p) for p in (2, 3, 5, 7, 11, 13)]
+
+    def edge(*x):
+        return 1 / sum(a * b for a, b in zip(w, x, strict=True))
+
+    expected = sum(sorted([edge(0, 2, 1, 1, 0, 1)] * 2 + [edge(1, 1, 2, 0, 1, 2)] * 2))
+    assert md_index([[1, 2], [3], [3], []]) == expected
+    assert md_index([[]]) is None  # no edges: no structure to compare
+
+
+def test_md_index_ignores_block_order_but_not_shape():
+    assert md_index([[1, 2], [3], [3], []]) == md_index([[2, 1], [3], [3], []])
+    assert md_index([[1, 2], [3], [3], []]) != md_index([[1], [2], [3], []])
+
+
+def _md_sig(address: str, md: float | None, instructions: int = 40) -> dict:
+    return {**_neighbour_sig(address, ["x"]), "md_index": md, "instructions": instructions}
+
+
+def test_md_index_pairs_unique_values_only():
+    src = [_md_sig("0x10", 1.5), _md_sig("0x11", 2.5), _md_sig("0x12", 2.5)]
+    src += [_md_sig("0x13", 3.5, instructions=5), _md_sig("0x14", None)]
+    tgt = [_md_sig("0x20", 1.5), _md_sig("0x21", 2.5), _md_sig("0x22", 2.5)]
+    tgt += [_md_sig("0x23", 3.5, instructions=5), _md_sig("0x24", None)]
+    found = match_md_index(src, tgt)
+    # 2.5 repeats, 3.5 is too small to trust, None has no edges.
+    assert _pairs(found) == [("0x10", "0x20")]
+    assert found[0]["method"] == "md_index" and "score" in found[0]
+
+
+def test_callgraph_pairs_a_neighbour_by_md_index():
+    # The child scores 0.4 with one matched neighbour, which similarity alone
+    # refuses (support rule), but kept its control-flow shape.
+    src = [_h("0x10", "p"), _h("0x30", "old")]
+    tgt = [_h("0x20", "p"), _h("0x40", "new")]
+    seeds, _, _ = match_unique(src, tgt)
+    sigs = (
+        [{**_neighbour_sig("0x30", ["a", "b", "c", "d"]), "md_index": 0.42}],
+        [{**_neighbour_sig("0x40", ["w", "x", "y", "z"]), "md_index": 0.42}],
+    )
+    found = propagate(seeds, src, tgt, {"0x10": ["0x30"]}, {"0x20": ["0x40"]}, sigs, 0.75)
+    assert _pairs(found) == [("0x30", "0x40")]
+    assert found[0]["method"] == "callgraph" and found[0]["score"] < 0.75
+    no_shape = (
+        [{**sigs[0][0], "md_index": 0.42}],
+        [{**sigs[1][0], "md_index": 0.5}],
+    )
+    assert propagate(seeds, src, tgt, {"0x10": ["0x30"]}, {"0x20": ["0x40"]}, no_shape, 0.75) == []
+
+
 def test_classify_changes_counts_every_non_hash_pair_as_changed_code():
     # Pairs made by similarity or shape, whatever their method, changed code;
     # a call-graph pair made by a unique hash did not.
@@ -355,3 +413,20 @@ def test_classify_changes_counts_every_non_hash_pair_as_changed_code():
         ("0x20", 0.6),
     ]
     assert all(c["change_types"] == ["code"] for c in changed)
+
+
+def test_mnemonics_pair_a_reordered_function_by_its_instruction_multiset():
+    # BinDiff's prime signature: the same instructions in another order or with
+    # other operands. Unique keys only, and small functions are left alone.
+    def sig(address, key, instructions=40):
+        return {
+            **_neighbour_sig(address, ["x"]),
+            "mnemonic_hash": key,
+            "instructions": instructions,
+        }
+
+    src = [sig("0x10", "k1"), sig("0x11", "k2"), sig("0x12", "k2"), sig("0x13", "k3", 5)]
+    tgt = [sig("0x20", "k1"), sig("0x21", "k2"), sig("0x22", "k2"), sig("0x23", "k3", 5)]
+    found = match_mnemonics(src, tgt)
+    assert _pairs(found) == [("0x10", "0x20")]
+    assert found[0]["method"] == "mnemonics" and "score" in found[0]

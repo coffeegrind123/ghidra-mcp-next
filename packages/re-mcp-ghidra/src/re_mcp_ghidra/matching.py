@@ -170,6 +170,95 @@ def match_unique(source: list[dict], target: list[dict]) -> tuple[list[dict], in
     return matches, ambiguous, too_small
 
 
+# BinDiff's MD index (graph_util.h CalculateMdIndex): each CFG edge contributes
+# 1 / sum(sqrt(w) * x) over (in, out degree of its source, in, out degree of its
+# target, BFS level of source, of target), weights the primes below; summed in
+# sorted order so the float is the same however the blocks are listed.
+MD_WEIGHTS = (2.0, 3.0, 5.0, 7.0, 11.0, 13.0)
+# Smallest function paired by MD index or mnemonics alone across the whole
+# program; among a matched pair's neighbours any size is. Measured
+# (matching-measurements.md "MD index"): MD index globally libsqlite3 +47 right /
+# 1 wrong, liblzma +28 / 0 and +23 / 0.
+MD_MIN_INSTRUCTIONS = 10
+# Lowest similarity a pair made by MD index keeps: an equal shape with nothing
+# else in common is a coincidence of small graphs.
+MD_MIN_SCORE = 0.25
+
+
+def md_index(succ: list[list[int]]) -> float | None:
+    """BinDiff's MD index of a control-flow graph given as successor lists."""
+    n = len(succ)
+    edges = [(u, v) for u in range(n) for v in succ[u]]
+    if not edges:
+        return None
+    ins, outs = [0] * n, [0] * n
+    for u, v in edges:
+        outs[u] += 1
+        ins[v] += 1
+    # Levels: breadth first from every block nothing jumps to.
+    level = {v: 0 for v in range(n) if ins[v] == 0}
+    queue = list(level)
+    for u in queue:
+        for v in succ[u]:
+            if v not in level:
+                level[v] = level[u] + 1
+                queue.append(v)
+    weights = [w**0.5 for w in MD_WEIGHTS]
+    parts = []
+    for u, v in edges:
+        x = (ins[u], outs[u], ins[v], outs[v], level.get(u, 0), level.get(v, 0))
+        parts.append(1.0 / sum(w * f for w, f in zip(weights, x, strict=True)))
+    return sum(sorted(parts))
+
+
+def _unique_md(sigs: list[dict], field: str = "md_index") -> dict:
+    counts: dict = defaultdict(int)
+    for x in sigs:
+        if x.get(field) is not None:
+            counts[x[field]] += 1
+    return {x[field]: x for x in sigs if counts.get(x.get(field), 0) == 1}
+
+
+def _md_pair(s_sig: dict, t_sig: dict, method: str) -> dict:
+    return {
+        "source": {"address": s_sig["address"], "name": s_sig["name"]},
+        "target": {
+            "address": t_sig["address"],
+            "name": t_sig["name"],
+            "is_default_name": t_sig["is_default_name"],
+        },
+        "score": similarity(s_sig, t_sig),
+        "method": method,
+    }
+
+
+def match_md_index(source: list[dict], target: list[dict]) -> list[dict]:
+    """Pairs whose control-flow graphs have an MD index unique on each side.
+
+    BinDiff's flow-graph MD-index matcher: the shape of the graph (degrees and
+    depth of every edge), blind to the instructions, so it survives register,
+    constant and instruction-selection changes that sink a similarity score.
+    """
+    return _match_key(source, target, "md_index", "md_index")
+
+
+def match_mnemonics(source: list[dict], target: list[dict]) -> list[dict]:
+    """Pairs whose multiset of instruction mnemonics is unique on each side.
+
+    BinDiff's prime signature (a product of one prime per mnemonic), kept as a
+    hash of the sorted counts: the same instructions reordered or with other
+    operands and addresses.
+    """
+    return _match_key(source, target, "mnemonic_hash", "mnemonics")
+
+
+def _match_key(source: list[dict], target: list[dict], field: str, method: str) -> list[dict]:
+    s_key = _unique_md([x for x in source if x["instructions"] >= MD_MIN_INSTRUCTIONS], field)
+    t_key = _unique_md([x for x in target if x["instructions"] >= MD_MIN_INSTRUCTIONS], field)
+    pairs = [_md_pair(s_key[k], t_key[k], method) for k in sorted(s_key.keys() & t_key.keys())]
+    return [p for p in pairs if p["score"] >= MD_MIN_SCORE]
+
+
 # Neighbourhood similarity (fuzzy + callgraph): the lowest score accepted among a
 # matched pair's neighbours, and how many matched neighbours must agree on a pair
 # scoring under the global threshold. Measured (matching-measurements.md "Call-graph
@@ -278,6 +367,14 @@ def propagate(
             t_open = [
                 t_sigs[a] for a in sorted(set(t_rel.get(t, ()))) if a in t_sigs and a not in t_to_s
             ]
+            if s_open and t_open:
+                s_md, t_md = _unique_md(s_open), _unique_md(t_open)
+                for k in sorted(s_md.keys() & t_md.keys()):
+                    score = similarity(s_md[k], t_md[k])
+                    if score >= MD_MIN_SCORE:
+                        pair(s_md[k]["address"], t_md[k]["address"], "callgraph", score)
+                s_open = [x for x in s_open if x["address"] not in s_to_t]
+                t_open = [x for x in t_open if x["address"] not in t_to_s]
             if s_open and t_open:
                 for m in match_fuzzy(s_open, t_open, NEIGHBOUR_THRESHOLD):
                     a, b = m["source"]["address"], m["target"]["address"]
@@ -501,7 +598,7 @@ async def find_matches(
     matches, ambiguous, too_small = match_unique(source, target)
     for m in matches:
         m["method"] = "exact"
-    fuzzy_count = 0
+    fuzzy_count = md_count = mnemonic_count = 0
     s_sigs: list[dict] = []
     t_sigs: list[dict] = []
     if algorithm == "fuzzy":
@@ -520,6 +617,20 @@ async def find_matches(
         fuzzy = match_fuzzy(s_sigs, t_sigs, threshold)
         fuzzy_count = len(fuzzy)
         matches = matches + fuzzy
+        done_s |= {m["source"]["address"] for m in fuzzy}
+        done_t |= {m["target"]["address"] for m in fuzzy}
+        by_shape = match_md_index(
+            [x for x in s_sigs if x["address"] not in done_s],
+            [x for x in t_sigs if x["address"] not in done_t],
+        )
+        done_s |= {m["source"]["address"] for m in by_shape}
+        done_t |= {m["target"]["address"] for m in by_shape}
+        by_mnemonics = match_mnemonics(
+            [x for x in s_sigs if x["address"] not in done_s],
+            [x for x in t_sigs if x["address"] not in done_t],
+        )
+        md_count, mnemonic_count = len(by_shape), len(by_mnemonics)
+        matches = matches + by_shape + by_mnemonics
     propagated = []
     if callgraph:
         s_graph = (await _call(pool, source_db, "_call_graph", {}))["callees"]
@@ -534,6 +645,8 @@ async def find_matches(
         "source_hashed": len(source),
         "target_hashed": len(target),
         "fuzzy": fuzzy_count,
+        "md_index": md_count,
+        "mnemonics": mnemonic_count,
         "callgraph": len(propagated),
         "source_items": source,
         "target_items": target,
@@ -771,15 +884,18 @@ def register_matching_tools(mcp: FastMCP, pool: WorkerPoolProvider) -> None:
         Read-only. Use before propagate_documentation to see what would match.
         A hash counts only when it occurs exactly once in each database
         (repeats are counted in ambiguous). fuzzy adds one-to-one similarity
-        matches, each at least threshold and clearly ahead of its next-best.
-        callgraph then pairs the callers and callees of matched pairs (method
-        "callgraph"): by a hash unique among them, and with fuzzy by similarity
-        among them (a function split into a wrapper and a new body pairs with the
-        wrapper); on a large library this doubled fuzzy's recall. Returns
-        {algorithm, matched, fuzzy, callgraph, matches: [{source: {address, name},
-        target: {address, name, is_default_name}, method, hash | score,
-        second_best | correlators}] (one page, by target address), has_more,
-        ambiguous, source_too_small, source_hashed, target_hashed}.
+        matches, each at least threshold and clearly ahead of its next-best,
+        then pairs whose control-flow shape (BinDiff's MD index, method
+        "md_index") or mnemonic counts (method "mnemonics") are unique on each
+        side. callgraph then pairs the callers and callees of matched pairs
+        (method "callgraph"): by a hash unique among them, and with fuzzy by
+        shape and similarity among them (a function split into a wrapper and a
+        new body pairs with the wrapper); on a large library this doubled
+        fuzzy's recall. Returns {algorithm, matched, fuzzy, md_index,
+        mnemonics, callgraph, matches: [{source: {address, name}, target:
+        {address, name, is_default_name}, method, hash | score, second_best |
+        correlators}] (one page, by target address), has_more, ambiguous,
+        source_too_small, source_hashed, target_hashed}.
         """
         found = await find_matches(
             pool,
@@ -796,6 +912,8 @@ def register_matching_tools(mcp: FastMCP, pool: WorkerPoolProvider) -> None:
             "algorithm": algorithm,
             "matched": len(matches),
             "fuzzy": found["fuzzy"],
+            "md_index": found.get("md_index", 0),
+            "mnemonics": found.get("mnemonics", 0),
             "callgraph": found.get("callgraph", 0),
             "matches": matches[offset : offset + limit],
             "has_more": offset + limit < len(matches),
