@@ -376,7 +376,9 @@ def propagate(
                 s_open = [x for x in s_open if x["address"] not in s_to_t]
                 t_open = [x for x in t_open if x["address"] not in t_to_s]
             if s_open and t_open:
-                for m in match_fuzzy(s_open, t_open, NEIGHBOUR_THRESHOLD):
+                for m in match_fuzzy(
+                    s_open, t_open, NEIGHBOUR_THRESHOLD, rivals_from=NEIGHBOUR_THRESHOLD
+                ):
                     a, b = m["source"]["address"], m["target"]["address"]
                     w = wrapper(a, b) if m["score"] < threshold else None
                     if w is not None:
@@ -511,9 +513,18 @@ def similarity(a: dict, b: dict) -> float:
 
 
 def match_fuzzy(
-    source: list[dict], target: list[dict], threshold: float, margin: float = FUZZY_MARGIN
+    source: list[dict],
+    target: list[dict],
+    threshold: float,
+    margin: float = FUZZY_MARGIN,
+    rivals_from: float | None = None,
 ) -> list[dict]:
-    """One-to-one fuzzy matches, best score first, each clearly ahead of its rivals."""
+    """One-to-one fuzzy matches, best score first, each clearly ahead of its rivals.
+
+    A rival is any candidate scoring at least rivals_from (default threshold -
+    margin): one just under the threshold still makes the best pair ambiguous.
+    """
+    floor = threshold - margin if rivals_from is None else rivals_from
     target_sorted = sorted(target, key=lambda t: t["instructions"])
     sizes = [t["instructions"] for t in target_sorted]
     import bisect  # noqa: PLC0415
@@ -526,10 +537,11 @@ def match_fuzzy(
         hi = bisect.bisect_right(sizes, n * 2)
         for ti in range(lo, hi):
             score = similarity(s_sig, target_sorted[ti])
-            if score >= threshold:
-                scored.append((score, si, ti))
+            if score >= floor:
                 best_for[("s", si)].append(score)
                 best_for[("t", ti)].append(score)
+            if score >= threshold:
+                scored.append((score, si, ti))
 
     def runner_up(key: tuple[str, int]) -> float:
         values = sorted(best_for[key], reverse=True)

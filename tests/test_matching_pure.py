@@ -107,6 +107,20 @@ def test_fuzzy_is_one_to_one_and_skips_close_calls():
     assert matches[0]["second_best"] < matches[0]["score"]
 
 
+def test_fuzzy_counts_a_rival_just_under_the_threshold():
+    # sqlite3_errcode / sqlite3_extended_errcode: the best pair cleared the threshold,
+    # the right one scored just under it and so was never counted as a rival.
+    src = [_sig("0x10")]
+    best = _sig("0x20", constants=[16, 254], block_hashes=["a", "b", "c", "d", "e", "x"])
+    rival = {**best, "address": "0x21", "instructions": 42}
+    top, under = similarity(src[0], best), similarity(src[0], rival)
+    assert 0 < top - under < 0.05
+    threshold = (top + under) / 2
+    assert match_fuzzy(src, [best, rival], threshold) == []
+    alone = match_fuzzy(src, [best, rival], threshold, rivals_from=threshold)
+    assert [m["target"]["address"] for m in alone] == ["0x20"]
+
+
 def _pair(src: str, dst: str, method: str = "exact", score: float | None = None) -> dict:
     m = {"source": {"address": src, "name": src}, "target": {"address": dst, "name": dst}}
     m["method"] = method
