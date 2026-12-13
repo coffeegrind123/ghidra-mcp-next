@@ -239,6 +239,67 @@ Same harness, corpus and truth as above (12.2, FDE restore). Precision / recall:
   the same session (global scoring runs first either way; timings on this shared
   machine are noisy).
 
+## MD index (Ghidra 12.2, 2026-12-13)
+
+From the awesome-list MAYBE "BinDiff call-sequence, MD-index, address-sequence and
+prime-signature matching". Each was measured on top of the final fuzzy + callgraph
+pairing (with the split-function rule), offline: per-function call-site order,
+mnemonic counts and CFG dumped from the harness projects, every matcher run alone
+both globally and among matched pairs' unmatched neighbours (BinDiff runs them both
+ways), pairs keyed unique on each side, scored against the debug truth (>= 10
+instructions, as the harness). Added right / wrong:
+
+| Matcher | libsqlite3 | liblzma far | liblzma close |
+|---|---|---|---|
+| prime signature, global | 1 / 0 | 0 / 0 | 16 / 0 |
+| prime signature, neighbours | 1 / 0 | 0 / 0 | 16 / 0 |
+| MD index, global | 47 / 1 | 28 / 0 | 23 / 0 |
+| MD index, neighbours | 61 / 1 | 27 / 0 | 27 / 0 |
+| call sequence, neighbours | 82 / 29 | 11 / 1 | 36 / 0 |
+| address sequence, neighbours | 143 / 115 | 64 / 0 | 106 / 8 |
+
+- MD index is BinDiff's (`graph_util.h` CalculateMdIndex): per CFG edge 1 / sum of
+  sqrt(2, 3, 5, 7, 11, 13) times (in, out degree of source, of target, BFS level of
+  source, of target), summed in sorted order. The bottom-up variant adds nothing
+  (same pairs, one wrong fewer globally on libsqlite3). A first version with my own
+  formula gave the same counts.
+- Call and address sequence pair by position, which shifts as soon as one call or
+  one function is added: too many wrong pairs on libsqlite3. SKIP both.
+- Prime signature (the multiset of mnemonics) after MD index: libsqlite3 +0,
+  liblzma far +0, close +8 right / 0 wrong. PORTED as `match_mnemonics` (method
+  `mnemonics`, after MD index, same size and score floors), keyed by a hash of the
+  sorted mnemonic counts rather than a 64-bit prime product, which can collide.
+- MD index PORTED: `match_md_index` after global fuzzy (method `md_index`, >= 10
+  instructions), and among neighbours in `propagate` before similarity. Pairs carry
+  their similarity `score`. Wrong MD pairs were small graphs with a coincident shape
+  and nothing else in common (similarity 0.14-0.22; right ones mostly above 0.3), so
+  pairs under MD_MIN_SCORE 0.25 are dropped. Floor sweep (integrated, cascade
+  included; right / wrong): 0.0 sq 1808 / 11, 0.2 1809 / 8, 0.25 1810 / 7, 0.3
+  1810 / 7 with close losing 5 more right ones.
+- `classify_changes` (diff_programs) flagged "code" only for method `fuzzy`, so
+  callgraph pairs made by similarity (since the call-graph port) counted as same code
+  with similarity 1.0. Now every pair not made by hash is "code" with its score.
+
+End to end (harness, 12.2), fuzzy + callgraph, precision / recall:
+
+| | before | with MD index | and mnemonics |
+|---|---|---|---|
+| liblzma 5.4.1 -> 5.8.1 (267) | 0.994 / 0.663 | 0.995 / 0.790 | 0.995 / 0.790 |
+| liblzma 5.8.1 -> 5.8.4 (296) | 1.000 / 0.466 | 1.000 / 0.635 | 1.000 / 0.662 |
+| libsqlite3 3.40.1 -> 3.46.1 (2031) | 0.9965 / 0.850 | 0.9961 / 0.889 | 0.9961 / 0.889 |
+
+On libsqlite3 that is above bsim's precision (0.993) at 0.889 recall (bsim 0.941),
+keeping the target's undo history. Wrong pairs left: 5 callgraph, 1 fuzzy, 1 exact.
+
+Across compilers neither helps nor hurts: liblzma 5.8.5 Debian (GCC 16.2.0) ->
+OpenMandriva Cooker `lib64lzma5-5.8.5-2-omv2690` (clang 23.1.7, `-debuginfo` RPM,
+build IDs match, `.gnu_debugdata` removed with objcopy): fuzzy with both steps 1.000 /
+0.004 (1 fuzzy pair of 253 scored), no `md_index` or `mnemonics` pair. The 5.8.4 OMV
+build of the earlier cross-compiler row is gone from Cooker, hence 5.8.5 on both sides.
+The RPM 4.20 payload (zstd, stripped cpio `07070X`: an 8-hex file index into the
+header's file list, padded to 4 before and after the data) was extracted with a
+throwaway script.
+
 ## Decisions
 
 - **2026-11-29: bsim is the recommended engine for changed functions; fid_specific stays

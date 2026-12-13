@@ -782,6 +782,11 @@ or one dylib of a dyld shared cache (no container-member path today); outlined-f
 helpers; arm64e `__auth_stubs`; a small-function bulk classifier; BinDiff call-sequence,
 MD-index, address-sequence and prime-signature matching.
 
+Status 2026-12-13: BinDiff matchers measured (matching-measurements.md "MD index"):
+MD index and prime signature (as a mnemonic-count hash) PORTED (libsqlite3 recall
+0.850 -> 0.889, liblzma 0.663 -> 0.790 and 0.466 -> 0.662, precision kept); call
+sequence and address sequence SKIP (too many wrong pairs on libsqlite3).
+
 Claims that the code does not back: reagent's check against the binary is count-only
 (at least 3 fewer calls or 2 fewer branches); Arkana's API-hash scan reads only aligned
 words and its ROR13 skips the terminator (does not reopen our SKIP); Arkana's taint
