@@ -660,7 +660,7 @@ def classify_changes(
 ) -> tuple[list[dict], int]:
     """Changed pairs, most changed first, and the number of identical pairs.
 
-    A pair changed when its hashes differ (a fuzzy match: "code"), its callees
+    A pair changed when it was not paired by hash ("code"), its callees
     differ ("callees": catches a swapped call target with otherwise identical
     code), its body size differs ("size"), or, when body digests were taken,
     its bytes differ ("bytes": address-dependent, so noisy on relinked
@@ -689,7 +689,8 @@ def classify_changes(
         a = src_facts.get(m["source"]["address"], {})
         b = dst_facts.get(m["target"]["address"], {})
         kinds = []
-        if m.get("method") == "fuzzy":
+        same_code = m.get("method") == "exact" or "hash" in m
+        if not same_code:
             kinds.append("code")
         ka, kb = keyed(a.get("callees", []), "source"), keyed(b.get("callees", []), "target")
         added = sorted(kb[k] for k in kb.keys() - ka.keys())
@@ -708,7 +709,7 @@ def classify_changes(
             {
                 "source": m["source"],
                 "target": m["target"],
-                "similarity": m.get("score", 1.0) if m.get("method") == "fuzzy" else 1.0,
+                "similarity": 1.0 if same_code else m.get("score", 0.0),
                 "change_types": kinds,
                 "size_delta": size_delta,
                 "callees_added": added,

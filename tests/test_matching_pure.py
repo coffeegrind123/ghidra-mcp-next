@@ -335,3 +335,23 @@ def test_a_grown_caller_is_not_taken_for_a_wrapper():
     )
     found = propagate(seeds, src, tgt, s_graph, t_graph, sigs, 0.75)
     assert _pairs(found) == [("0x30", "0x40")]
+
+
+def test_classify_changes_counts_every_non_hash_pair_as_changed_code():
+    # Pairs made by similarity or shape, whatever their method, changed code;
+    # a call-graph pair made by a unique hash did not.
+    matches = [
+        _pair("0x10", "0x20", "callgraph", 0.6),
+        _pair("0x11", "0x21", "md_index", 0.4),
+        {**_pair("0x12", "0x22", "callgraph"), "hash": "aa"},
+    ]
+    same = {"size": 10, "callees": []}
+    src = dict.fromkeys(("0x10", "0x11", "0x12"), same)
+    dst = dict.fromkeys(("0x20", "0x21", "0x22"), same)
+    changed, identical = classify_changes(matches, src, dst)
+    assert identical == 1
+    assert [(c["target"]["address"], c["similarity"]) for c in changed] == [
+        ("0x21", 0.4),
+        ("0x20", 0.6),
+    ]
+    assert all(c["change_types"] == ["code"] for c in changed)
