@@ -1014,6 +1014,39 @@ bytes; open_database warns with the fix (sh_size in a copy). Unit tests: the fou
 committed ELF fixtures (ELF32/64, both hash kinds) are clean, and each forged to one
 entry is caught with the right count. libjvm.so: clean.
 
+## Files inside containers (list_container_files, open_database member)
+
+Measured on 12.2 (2026-12-13; samples in repo-survey.md's status of that date).
+Ghidra reads zips, APKs, fat Mach-Os, dyld shared caches, tar, cpio and firmware
+images as file systems (`FileSystemService`); a file inside one has an FSRL
+(`file:///w/a.whl|zip:///x.so|universalbinary:///AARCH64-64-cpu0x0`) that
+`ProgramLoader.builder().source(FSRL)` imports like a path: a DriverKit dylib from
+its dyld cache (2.9 s, 5,609 symbols, file type "Extracted DYLD Component"), a zip
+member, a slice of a fat .so inside a zip.
+
+- A member path is one absolute path per container level joined by `|`
+  (`member_paths`, pure): `/macos/libfat.dylib|/AARCH64-64-cpu0x0`. The FS type per
+  level is probed (`containers.resolve`), so callers never spell FSRL protocols.
+  list_container_files prints ready member strings; `inside` lists a member that is
+  a container itself.
+- A member is imported into the container's own project, at a program path made
+  from all its elements (`/macos/libfat.dylib/AARCH64-64-cpu0x0`), so the members
+  of one container share a project and a worker (host_key ignores member). Its dedup
+  key is `<container>|<member>`; the database id is the last element's stem.
+- force_new with member deletes only that program (`DomainFile.delete`), never the
+  project; the project-wide force_new still refuses while any database uses it.
+- Reopen compares the member's own SHA-256 (read through the FS) with the stored
+  one; the hidden-.dynsym check reads the member's bytes too (an APK's native libs).
+- The Mach-O loader reads a fat file itself, offering one load spec per slice, and
+  takes the first preferred (x86_64 before arm64) without a word; `language` picks
+  another. A fresh import of a file starting with FAT_MAGIC (shared with Java
+  class files, which the probe rejects) warns with the slices and a member for one
+  of another kind (`member_paths.other_slices`, from Ghidra's slice names
+  `<processor>-<bits>-cpu0x<subtype>`).
+- A container opened whole that no loader takes (a zip: "No load spec found") fails
+  with the container's type and list_container_files in the error.
+- Size is -1 where the container records none (dyld cache members).
+
 ## Documentation ranking (score_documentation ties)
 
 In a stripped binary every function scores the same (45: no name, prototype, plate or

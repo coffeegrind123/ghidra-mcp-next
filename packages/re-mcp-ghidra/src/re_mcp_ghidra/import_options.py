@@ -82,15 +82,29 @@ def _choose_spec(loader_map, language: str, compiler_spec: str):
 
 
 def resolve(
-    path: str, loader: str, options: dict[str, str], language: str, compiler_spec: str
+    path: str,
+    loader: str,
+    options: dict[str, str],
+    language: str,
+    compiler_spec: str,
+    source=None,
 ) -> ImportChoice:
-    """The loader to import *path* with and its checked ``(arg, value)`` pairs."""
+    """The loader to import *path* with and its checked ``(arg, value)`` pairs.
+
+    *source* is the FSRL of the file to import when it is a container's
+    member rather than *path* itself.
+    """
     from ghidra.app.util.bin import FileByteProvider  # noqa: PLC0415
     from ghidra.app.util.opinion import LoaderService  # noqa: PLC0415
     from java.io import File  # noqa: PLC0415
     from java.nio.file import AccessMode  # noqa: PLC0415
 
-    provider = FileByteProvider(File(path), None, AccessMode.READ)
+    if source is not None:
+        from re_mcp_ghidra import containers  # noqa: PLC0415
+
+        provider = containers.byte_provider(source)
+    else:
+        provider = FileByteProvider(File(path), None, AccessMode.READ)
     try:
         everything = LoaderService.getSupportedLoadSpecs(provider, LoaderService.ACCEPT_ALL)
         available = list(everything.keySet())

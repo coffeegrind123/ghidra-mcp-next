@@ -190,6 +190,7 @@ signature and documentation.
 | `diff_strings` |  | List strings (or defined data) added or removed between two builds. |
 | `execute` | yes | Run Python 3 against the open program, in ONE transaction. |
 | `import_directory` |  | Import every program in a directory into one project and link libraries. |
+| `list_container_files` |  | List the files inside a container, to open one with open_database(member=). |
 | `list_databases` | yes | List the databases open in this server. |
 | `list_jobs` |  | List what each worker is running and what waits behind it. |
 | `list_project_files` | yes | List the folders and files stored in an existing Ghidra project. |
@@ -199,7 +200,7 @@ signature and documentation.
 | `list_server_users` |  | List the user accounts on a Ghidra Server. |
 | `list_targets` | yes | List the processor languages and compiler specs this Ghidra supports. |
 | `match_functions` |  | Find the same functions in two open databases (e.g. two builds). |
-| `open_database` | yes | Open a binary, or a program in an existing Ghidra project. |
+| `open_database` | yes | Open a binary, a file inside a container, or a program in a Ghidra project. |
 | `propagate_documentation` |  | Copy names, prototypes and comments to the matching functions of another database. |
 | `save_database` | yes | Write the program's changes to its Ghidra project on disk. |
 | `set_repository_permission` |  | Grant, change or remove one user's access to a repository. |

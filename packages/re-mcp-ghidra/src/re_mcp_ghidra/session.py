@@ -117,35 +117,73 @@ def _file_sha256(path: str) -> str:
 _DYNSYM_CHECK_MAX = 512 << 20
 
 
-def _warn_if_hidden_symbols(path: str, warnings: list[str]) -> None:
+def _read_small(path: str) -> bytes | None:
+    """The file's bytes if it is an ELF of at most _DYNSYM_CHECK_MAX bytes."""
+    try:
+        if os.path.getsize(path) > _DYNSYM_CHECK_MAX:
+            return None
+        with open(path, "rb") as fh:
+            if fh.read(4) != b"\x7fELF":
+                return None
+            fh.seek(0)
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _warn_if_hidden_symbols(data: bytes | None, warnings: list[str]) -> None:
     """Warn when an ELF's .dynsym section header hides symbols the hash table has."""
     from re_mcp_ghidra import elf_dynsym  # noqa: PLC0415
 
-    try:
-        if os.path.getsize(path) > _DYNSYM_CHECK_MAX:
-            return
-        with open(path, "rb") as fh:
-            if fh.read(4) != b"\x7fELF":
-                return
-            fh.seek(0)
-            data = fh.read()
-    except OSError:
+    if data is None or data[:4] != b"\x7fELF":
         return
     message = elf_dynsym.warning(data)
     if message:
         warnings.append(message)
 
 
-def _warn_if_changed(path: str, prog, warnings: list[str]) -> None:
+def _delete_program(project, program_path: str) -> None:
+    """Delete one program of *project* (force_new on a container member)."""
+    df = project.getProjectData().getFile(program_path)
+    if df is None:
+        return
+    try:
+        df.delete()
+    except Exception as exc:
+        raise GhidraError(
+            f"force_new cannot delete {program_path}: {exc}. Close the database that has it "
+            "open first.",
+            error_type="ProjectInUse",
+        ) from exc
+
+
+def _container_hint(path: str, member: str) -> str:
+    """Advice for an import that failed on a file that is itself a container."""
+    from re_mcp_ghidra import containers  # noqa: PLC0415
+
+    try:
+        kind = containers.container_type(path, member)
+    except Exception:
+        return ""
+    if not kind:
+        return ""
+    return (
+        f". It is a {kind} container: list_container_files shows its files, and "
+        "open_database(member=...) imports one."
+    )
+
+
+def _warn_if_changed(path: str, prog, warnings: list[str], current: str = "") -> None:
     """Warn when the file on disk is not the one the project's program was imported from.
 
     Re-opening reuses the existing project, so a rebuilt or replaced binary would
-    otherwise be answered from the old analysis without a word.
+    otherwise be answered from the old analysis without a word. *current* is
+    the file's SHA-256 when it is not *path* itself (a member of a container).
     """
     stored = str(prog.getExecutableSHA256() or "").lower()
     if not stored:
         return
-    current = _file_sha256(path)
+    current = current or _file_sha256(path)
     if current != stored:
         warnings.append(
             f"{path} has changed since it was imported (SHA-256 now {current[:16]}..., "
@@ -277,12 +315,15 @@ class Session:
         program: str = "",
         loader: str = "",
         loader_options: dict[str, str] | None = None,
+        member: str = "",
     ) -> dict:
         """Open a binary, or a program inside an existing Ghidra project.
 
         *file_path* is either a raw binary (imported into
         ``<dir>/ghidra_projects/<name>``) or a ``.gpr`` project file, in which
-        case *program* names the program's path inside the project.
+        case *program* names the program's path inside the project. With
+        *member*, the binary is a container and *member* the file in it to
+        import, into the container's project (:mod:`member_paths`).
 
         Programs are opened through the project API (``consume_program``),
         never through ``GhidraProject``: ``GhidraProject`` keeps a "Batch
@@ -300,6 +341,12 @@ class Session:
 
         if not is_url and not os.path.isfile(path):
             raise GhidraError(f"File not found: {path}", error_type="FileNotFoundError")
+        if member and (is_url or path.endswith(_PROJECT_EXT)):
+            raise GhidraError(
+                "member is only valid with a container file_path (a zip, APK, fat Mach-O, "
+                "dyld shared cache, ...), not a project or server URL.",
+                error_type="InvalidArgument",
+            )
 
         if self.is_open():
             self.close(save=True)
@@ -325,6 +372,7 @@ class Session:
                     warnings,
                     loader=loader,
                     loader_options=loader_options or {},
+                    member=member,
                 )
 
             upgraded = _upgrade_warning(prog)
@@ -546,13 +594,18 @@ class Session:
         *,
         loader: str = "",
         loader_options: dict[str, str] | None = None,
+        member: str = "",
     ):
         """Import *path* into ``<dir>/ghidra_projects/<name>`` (or reopen it).
 
         A directory or name Ghidra refuses goes through :mod:`project_paths`.
+        With *member*, the file inside *path* is imported into *path*'s
+        project at the member's own path; force_new then replaces only it.
         """
         import pyghidra  # noqa: PLC0415
         from java.io import File  # noqa: PLC0415
+
+        from re_mcp_ghidra import containers, member_paths  # noqa: PLC0415
 
         binary_dir = os.path.dirname(path)
         project_dir = os.path.join(binary_dir, _PROJECT_SUBDIR)
@@ -566,13 +619,20 @@ class Session:
             )
 
         project_key = os.path.join(os.path.realpath(project_dir), binary_name)
-        if force_new and project_key in _projects:
+        source = containers.resolve(path, member) if member else None
+        if member:
+            folder, program_name = member_paths.program_path(
+                member, lambda e: project_paths.project_name(e)[0]
+            )
+        else:
+            folder, program_name = "/", binary_name
+        if force_new and not member and project_key in _projects:
             raise GhidraError(
                 "force_new deletes the project, and another database open in this server "
                 "uses it. Close the project's other databases first.",
                 error_type="ProjectInUse",
             )
-        if force_new:
+        if force_new and not member:
             gpr = os.path.join(project_dir, binary_name + _PROJECT_EXT)
             rep = os.path.join(project_dir, binary_name + ".rep")
             if os.path.isfile(gpr):
@@ -585,7 +645,9 @@ class Session:
             project_key, lambda: pyghidra.open_project(location, binary_name, create=True)
         )
         try:
-            program_path = "/" + binary_name
+            program_path = folder.rstrip("/") + "/" + program_name
+            if force_new and member:
+                _delete_program(project, program_path)
             reopened = project.getProjectData().getFile(program_path) is not None
             if reopened and (loader or loader_options):
                 raise GhidraError(
@@ -597,9 +659,9 @@ class Session:
                 builder = (
                     pyghidra.program_loader()
                     .project(project)
-                    .source(File(path))
-                    .projectFolderPath("/")
-                    .name(binary_name)
+                    .source(source if member else File(path))
+                    .projectFolderPath(folder)
+                    .name(program_name)
                 )
                 if language:
                     _check_language(language, compiler_spec)
@@ -610,7 +672,7 @@ class Session:
                     from re_mcp_ghidra import import_options  # noqa: PLC0415
 
                     choice = import_options.resolve(
-                        path, loader, loader_options or {}, language, compiler_spec
+                        path, loader, loader_options or {}, language, compiler_spec, source
                     )
                     builder = builder.loaders(choice.loader_class)
                     for arg, value in choice.args:
@@ -622,13 +684,25 @@ class Session:
                     raise
                 except Exception as exc:
                     raise GhidraError(
-                        f"Failed to import binary: {path}: {exc}",
+                        f"Failed to import binary: {path}"
+                        + (f"|{member}" if member else "")
+                        + f": {exc}{_container_hint(path, member)}",
                         error_type="ImportFailed",
                     ) from exc
             prog, consumer = pyghidra.consume_program(project, program_path)
             if reopened:
-                _warn_if_changed(path, prog, warnings)
-            _warn_if_hidden_symbols(path, warnings)
+                _warn_if_changed(path, prog, warnings, containers.sha256(source) if member else "")
+            else:
+                local = source or containers.local_fsrl(path)
+                note = containers.slices_note(local, str(prog.getLanguageID()), member)
+                if note:
+                    warnings.append(note)
+            _warn_if_hidden_symbols(
+                containers.head(source, _DYNSYM_CHECK_MAX, b"\x7fELF")
+                if member
+                else _read_small(path),
+                warnings,
+            )
         except Exception:
             _close_project(project)
             raise

@@ -16,7 +16,7 @@ from fastmcp.server.context import Context
 from pydantic import Field
 from re_mcp.backend import BackendInfo
 
-from re_mcp_ghidra import find_ghidra_dir, project_paths
+from re_mcp_ghidra import find_ghidra_dir, member_paths, project_paths
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.server_url import GHIDRA_URL_SCHEME, parse_server_url
 from re_mcp_ghidra.transforms import MANAGEMENT_TOOLS, PINNED_TOOLS
@@ -30,7 +30,9 @@ file_path plus program (list_project_files shows the paths). It returns at once:
 call wait_for_analysis(database) before anything else. Every other tool takes \
 database (the id open_database returned). A firmware tree or a program with its \
 libraries: import_directory imports a directory into one project and links each \
-program to its libraries; open its programs with the .gpr, several at once.
+program to its libraries; open its programs with the .gpr, several at once. A \
+file inside an APK, zip, fat Mach-O or dyld shared cache: open_database(file_path=\
+<container>, member=<path>); list_container_files shows the paths.
 
 Work loop: read (decompile_function, get_function, get_xrefs_to, list_strings, \
 find_code_by_string) -> plan -> ONE batch per coherent change (renames, \
@@ -255,13 +257,26 @@ class GhidraBackend:
                     examples=[{"Base Address": "0x8000000", "File Offset": "0x200"}],
                 ),
             ] = {},  # noqa: B006
+            member: Annotated[
+                str,
+                Field(
+                    description=(
+                        "Import this file from inside file_path, a container (zip, APK, "
+                        "fat Mach-O, dyld shared cache, tar, firmware image), into the "
+                        "container's project; list_container_files shows the files. "
+                        "'|' joins levels: a slice of a fat library inside a zip. "
+                        'Example: "/lib/arm64-v8a/libnative.so"'
+                    )
+                ),
+            ] = "",
         ) -> dict:
-            """Open a binary, or a program in an existing Ghidra project.
+            """Open a binary, a file inside a container, or a program in a Ghidra project.
 
             Start every session here. Returns at once with {status: "opening",
             database, file_path, opening: true}; call wait_for_analysis(database)
             before any other tool. Re-opening an open program returns its existing
-            database id.
+            database id. A fat Mach-O opened whole loads one slice and warns which;
+            member picks another.
             """
             extra = {
                 k: v
@@ -271,6 +286,7 @@ class GhidraBackend:
                     "program": program,
                     "loader": loader,
                     "loader_options": loader_options,
+                    "member": member_paths.normalize(member) if member else "",
                 }.items()
                 if v is not None and v != "" and v != {}
             }
@@ -418,6 +434,60 @@ class GhidraBackend:
             await run_with_heartbeat(task, ctx)
             return task.result()
 
+        @mcp.tool(annotations={"title": "List Container Files", "readOnlyHint": True})
+        async def list_container_files(
+            file_path: Annotated[
+                str,
+                Field(
+                    description=(
+                        "A container file: zip, APK, IPA, fat Mach-O, dyld shared cache, "
+                        "tar, cpio, or a firmware image Ghidra reads. "
+                        'Example: "/work/app.apk"'
+                    )
+                ),
+            ],
+            inside: Annotated[
+                str,
+                Field(
+                    description=(
+                        "List the files of this member instead, when it is a container "
+                        "itself (a fat library inside a zip). "
+                        'Example: "/lib/libfoo.dylib"'
+                    )
+                ),
+            ] = "",
+            limit: Annotated[
+                int,
+                Field(
+                    ge=1,
+                    le=100000,
+                    description="Most files to return, by path. Example: 1000",
+                ),
+            ] = 1000,
+        ) -> dict:
+            """List the files inside a container, to open one with open_database(member=).
+
+            Use when a binary comes packed: an APK's native libraries, one dylib
+            of a dyld shared cache, the slices of a fat Mach-O. Returns
+            {file_path, inside, container_type, files: [{member, size}], count,
+            truncated}; size is -1 where the container does not record it. Fails
+            with NotAContainer for a file Ghidra cannot open as a container.
+            """
+            path = os.path.realpath(os.path.expanduser(file_path))
+            if not os.path.isfile(path):
+                raise GhidraError(f"File not found: {path}", error_type="FileNotFoundError")
+            key = GhidraBackend.host_key(path)
+            if key is None:
+                raise GhidraError(
+                    f"Ghidra refuses the project name for {path}.", error_type="InvalidArgument"
+                )
+            args = {
+                "file_path": path,
+                "inside": member_paths.normalize(inside) if inside else "",
+                "limit": limit,
+            }
+            return await pool.call_on_host(key, "_list_container", args, label="list")
+
         @mcp.tool(annotations={"title": "List Project Files", "readOnlyHint": True})
         def list_project_files(
             project: Annotated[
@@ -469,6 +539,10 @@ class GhidraBackend:
         program = str(kwargs.get("program") or "")
         if path.endswith(".gpr") and program:
             return f"{path}:{program if program.startswith('/') else '/' + program}"
+        # A member is a program of its own: "/w/app.apk|/lib/x86/libfoo.so" (stem libfoo).
+        member = str(kwargs.get("member") or "")
+        if member:
+            return f"{path}{member_paths.SEPARATOR}{member_paths.normalize(member)}"
         return path
 
     @staticmethod

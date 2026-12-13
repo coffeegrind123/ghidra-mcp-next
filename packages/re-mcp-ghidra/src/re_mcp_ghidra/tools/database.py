@@ -11,6 +11,7 @@ import os
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import ANNO_MUTATE, ANNO_READ_ONLY, format_address
 from re_mcp_ghidra.session import session
 
@@ -75,6 +76,7 @@ def register(mcp: FastMCP) -> None:
         program: str = "",
         loader: str = "",
         loader_options: dict[str, str] | None = None,
+        member: str = "",
     ) -> OpenDatabaseResult:
         """Open a binary for analysis. Called by the worker on supervisor's behalf."""
         from ghidra.program.util import GhidraProgramUtilities  # noqa: PLC0415
@@ -88,6 +90,7 @@ def register(mcp: FastMCP) -> None:
             program=program,
             loader=loader,
             loader_options=loader_options,
+            member=member,
         )
 
         program = session.program
@@ -107,6 +110,16 @@ def register(mcp: FastMCP) -> None:
             analyzed=bool(GhidraProgramUtilities.isAnalyzed(program)),
             warnings=result.get("warnings", []),
         )
+
+    @mcp.tool(annotations=ANNO_READ_ONLY, tags={"internal"})
+    def _list_container(file_path: str, inside: str = "", limit: int = 1000) -> dict:
+        """List a container's files (supervisor's list_container_files)."""
+        from re_mcp_ghidra import containers  # noqa: PLC0415
+
+        path = os.path.realpath(os.path.expanduser(file_path))
+        if not os.path.isfile(path):
+            raise GhidraError(f"File not found: {path}", error_type="FileNotFoundError")
+        return containers.list_files(path, inside, limit)
 
     @mcp.tool(annotations=ANNO_READ_ONLY, tags={"database"})
     @session.require_open
