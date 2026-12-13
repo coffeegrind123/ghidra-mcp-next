@@ -232,3 +232,35 @@ jobs:
         with:
           name: fat-fixture
           path: tests/live/fixtures/fat/libfat.dylib
+
+  frags:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build trap-only and outlined-code libraries (AArch64 -moutline, x86-64)
+        working-directory: tests/live/fixtures/frags
+        run: |
+          set -eux
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          command -v ld.lld || { sudo apt-get update && sudo apt-get install -y lld; }
+          NM=$(command -v llvm-nm || ls /usr/lib/llvm-*/bin/llvm-nm | sort -V | tail -1)
+          OBJDUMP=$(command -v llvm-objdump || ls /usr/lib/llvm-*/bin/llvm-objdump | sort -V | tail -1)
+          FLAGS="-fPIC -shared -nostdlib -fuse-ld=lld -Wl,--build-id=none -fvisibility=hidden -fno-stack-protector"
+          "$CC" --target=aarch64-linux-gnu -Oz -moutline $FLAGS -o libfrags_arm64.so frags.c
+          "$CC" --target=x86_64-linux-gnu -O2 $FLAGS -o libfrags_x64.so frags.c
+          for f in libfrags_arm64.so libfrags_x64.so; do
+            "$CC" --version | head -1
+            "${OBJDUMP}" -d --no-show-raw-insn "$f"
+          done
+          test "$("$NM" libfrags_arm64.so | grep -c OUTLINED_FUNCTION)" -ge 1
+          for f in libfrags_arm64.so libfrags_x64.so; do
+            S=${f%.so}_stripped.so
+            "$(dirname "$NM")/llvm-strip" --strip-all -o "$S" "$f"
+            "$NM" "$S" 2>&1 | head -3 || true
+          done
+          "$NM" libfrags_arm64.so | sort
+          sha256sum *.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frags-fixture
+          path: tests/live/fixtures/frags/*.so
