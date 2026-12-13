@@ -793,3 +793,29 @@ words and its ROR13 skips the terminator (does not reopen our SKIP); Arkana's ta
 follows return values only; its flattening detector's state-variable signal is always
 true; kernagent's `r"se"` tags nearly every import "privilege"; cerberus attributes
 LLVM's `OUTLINED_FUNCTION_*` names to Ghidra.
+
+Status 2026-12-13 (12.2), three Apple MAYBEs measured. Samples, none committed: a
+universal2 wheel's `_speedups.cpython-312-darwin.so` (x86_64 + arm64), and from the
+macOS 12.6 IPSW (21G115, read with HTTP ranges by blacktop/ipsw) `/bin/ls` (x86_64 +
+arm64e) and the DriverKit dyld caches (5-6 MB, 48 dylibs each). Work folder
+`ghidra-mcp-next-work/2026-12-13/fat/`.
+- Fat binary / one dylib of a dyld cache: PORTED the same day as
+  `list_container_files` and `open_database(member=)`, with a warning naming the
+  slices when a fat file opens whole (design.md "Files inside containers"). Ghidra's MachoLoader reads a fat
+  file itself and offers one load spec per slice; `open_database` takes the first
+  (x86_64) without a word about the others, and `language` picks another slice.
+  The cache opens whole through DyldCacheLoader. A member is reachable only by FSRL:
+  `ProgramLoader.builder().source(FSRL)` imported a dylib from the cache (2.9 s,
+  5,609 symbols), a zip member, and a slice nested in a zip member. Nothing in our
+  API takes an FSRL or lists a container's files.
+- arm64e `__auth_stubs`: SKIP, works as is. Cache: 1,548 of 1,548 are thunks named for
+  their targets (1,534 with callers). `/bin/ls` arm64e: 82 of 82 thunk to
+  `libSystem` externals and the decompiler prints the real names.
+- Outlined functions: MAYBE stays, half measured. The cache has 119
+  `_OUTLINED_FUNCTION_N` labels, each secondary to a primary `<redacted>` (Apple's
+  stripped local name). They read caller registers (`mov x0,x19`) and tail-branch to
+  the real callee. Marking them inline (`set_function_flags`, exists) over 80 of
+  their 359 callers: `in_` / `unaff_` / `extraout_` tokens 44 -> 18, calls left to
+  outlined code 184 -> 67, and the real callee appears (`__os_assert_log(0)` where
+  the call was `<redacted>()`). Named ones need only a skill line; a detector for
+  stripped binaries needs these 119 as truth for its precision.
