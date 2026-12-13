@@ -21,7 +21,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import Field
@@ -466,6 +466,100 @@ def propagate(
             return new
 
 
+def reassign(
+    matches: list[dict],
+    source: list[dict],
+    target: list[dict],
+    source_callees: dict[str, list[str]],
+    target_callees: dict[str, list[str]],
+    signatures: tuple[list[dict], list[dict]] | None = None,
+) -> list[dict]:
+    """matches with each pair whose name moved to another function re-pointed there.
+
+    A function split or turned into a dispatcher keeps its name on the entry
+    point its callers call, while the old body (even byte for byte) lives on
+    under a new name and is what the hash or similarity pairs with:
+
+        source:  p0, p1 -> old             (pair old -> body, made by hash)
+        target:  p0, p1 -> entry -> body   (or entry dispatches to body)
+
+    When MIN_SUPPORT or more of the source function's callers are matched, none
+    of their counterparts calls its target, and more than half of them call one
+    unmatched function at most twice its size (an entry with an inlined fast
+    path grows; a caller that inlined the whole function grows far more), the
+    pair moves there. A function with no matched caller (called through a
+    pointer) moves to an unmatched caller of its target that calls more than
+    half (and MIN_SUPPORT or more) of the matched callees its target lacks, if
+    that caller is no larger than the source function. Moved pairs get method
+    "callgraph" and their similarity, 0.0 when either side has no signature.
+    """
+    s_items = {i["address"]: i for i in source}
+    t_items = {i["address"]: i for i in target}
+    s_sigs = {x["address"]: x for x in signatures[0]} if signatures else {}
+    t_sigs = {x["address"]: x for x in signatures[1]} if signatures else {}
+    s_callers, t_callers = _callers(source_callees), _callers(target_callees)
+    s_to_t = {m["source"]["address"]: m["target"]["address"] for m in matches}
+    t_to_s = {t: s for s, t in s_to_t.items()}
+
+    def best(counts: dict[str, int]) -> tuple[int, str | None]:
+        ranked = sorted(((k, w) for w, k in counts.items()), reverse=True)
+        if not ranked or (len(ranked) > 1 and ranked[1][0] == ranked[0][0]):
+            return 0, None
+        return ranked[0]
+
+    def size(a: str, items: dict) -> int:
+        return items[a].get("code_units", 0) if a in items else 0
+
+    def entry(a: str, b: str) -> str | None:
+        def free(w: str) -> bool:
+            return w != b and w not in t_to_s and w in t_items
+
+        mine = {s_to_t[c] for c in set(s_callers.get(a, ())) if c in s_to_t and c != a}
+        if mine:
+            if len(mine) < MIN_SUPPORT or mine & set(t_callers.get(b, ())):
+                return None
+            votes = Counter(w for c in mine for w in set(target_callees.get(c, ())) if free(w))
+            k, w = best(votes)
+            if 2 * k <= len(mine) or size(w, t_items) > 2 * size(a, s_items):
+                return None
+            return w
+        lost = {s_to_t[c] for c in set(source_callees.get(a, ())) if c in s_to_t}
+        lost -= set(target_callees.get(b, ()))
+        votes = {
+            w: len(lost & set(target_callees.get(w, ())))
+            for w in set(t_callers.get(b, ()))
+            if free(w)
+        }
+        k, w = best(votes)
+        if k < MIN_SUPPORT or 2 * k <= len(lost):
+            return None
+        return w if size(w, t_items) <= size(a, s_items) else None
+
+    out = []
+    for m in sorted(matches, key=lambda m: m["source"]["address"]):
+        a, b = m["source"]["address"], m["target"]["address"]
+        w = entry(a, b)
+        if w is None:
+            out.append(m)
+            continue
+        del t_to_s[b]
+        s_to_t[a], t_to_s[w] = w, a
+        ti = t_items[w]
+        out.append(
+            {
+                "source": m["source"],
+                "target": {
+                    "address": w,
+                    "name": ti["name"],
+                    "is_default_name": ti["is_default_name"],
+                },
+                "method": "callgraph",
+                "score": similarity(s_sigs[a], t_sigs[w]) if a in s_sigs and w in t_sigs else 0.0,
+            }
+        )
+    return out
+
+
 def _ratio(a: float, b: float) -> float:
     return 1.0 if a == b else 1.0 - abs(a - b) / max(a, b)
 
@@ -643,13 +737,17 @@ async def find_matches(
         )
         md_count, mnemonic_count = len(by_shape), len(by_mnemonics)
         matches = matches + by_shape + by_mnemonics
-    propagated = []
+    propagated = 0
     if callgraph:
         s_graph = (await _call(pool, source_db, "_call_graph", {}))["callees"]
         t_graph = (await _call(pool, target_db, "_call_graph", {}))["callees"]
         sigs = (s_sigs, t_sigs) if algorithm == "fuzzy" else None
         propagated = propagate(matches, source, target, s_graph, t_graph, sigs, threshold)
-    matches = sorted(matches + propagated, key=lambda m: m["target"]["address"])
+        matches = reassign(matches + propagated, source, target, s_graph, t_graph, sigs)
+        by_method = Counter(m["method"] for m in matches)
+        fuzzy_count, md_count = by_method["fuzzy"], by_method["md_index"]
+        mnemonic_count, propagated = by_method["mnemonics"], by_method["callgraph"]
+    matches = sorted(matches, key=lambda m: m["target"]["address"])
     return {
         "matches": matches,
         "ambiguous": ambiguous,
@@ -659,7 +757,7 @@ async def find_matches(
         "fuzzy": fuzzy_count,
         "md_index": md_count,
         "mnemonics": mnemonic_count,
-        "callgraph": len(propagated),
+        "callgraph": propagated,
         "source_items": source,
         "target_items": target,
     }
@@ -903,8 +1001,10 @@ def register_matching_tools(mcp: FastMCP, pool: WorkerPoolProvider) -> None:
         (method "callgraph"): by a hash unique among them, and with fuzzy by
         shape and similarity among them (a function split into a wrapper and a
         new body pairs with the wrapper); on a large library this doubled
-        fuzzy's recall. Returns {algorithm, matched, fuzzy, md_index,
-        mnemonics, callgraph, matches: [{source: {address, name}, target:
+        fuzzy's recall. Last, a pair whose source callers all moved to a new
+        entry point (a split or a dispatcher) moves there, method "callgraph".
+        Returns {algorithm, matched, fuzzy, md_index, mnemonics, callgraph,
+        matches: [{source: {address, name}, target:
         {address, name, is_default_name}, method, hash | score, second_best |
         correlators}] (one page, by target address), has_more, ambiguous,
         source_too_small, source_hashed, target_hashed}.

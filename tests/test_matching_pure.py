@@ -16,6 +16,7 @@ from re_mcp_ghidra.matching import (
     match_unique,
     md_index,
     propagate,
+    reassign,
     similarity,
     unmatched,
 )
@@ -444,3 +445,62 @@ def test_mnemonics_pair_a_reordered_function_by_its_instruction_multiset():
     found = match_mnemonics(src, tgt)
     assert _pairs(found) == [("0x10", "0x20")]
     assert found[0]["method"] == "mnemonics" and "score" in found[0]
+
+
+def _sized(address: str, value: str | None, code_units: int) -> dict:
+    return {**_h(address, value), "code_units": code_units}
+
+
+def _moved_entry(entry_units: int, direct: bool = False) -> list[dict]:
+    """old's callers p0, p1 now call a new entry; the old bytes live on in body."""
+    src = [_sized("0x10", "p0", 50), _sized("0x11", "p1", 50), _sized("0x30", "old", 18)]
+    tgt = [_sized("0x20", "p0", 50), _sized("0x21", "p1", 50), _sized("0x40", "old", 18)]
+    tgt += [_sized("0x41", "entry", entry_units)]
+    s_graph = {"0x10": ["0x30"], "0x11": ["0x30"]}
+    t_graph = {"0x20": ["0x41"], "0x21": ["0x41", "0x40"] if direct else ["0x41"]}
+    t_graph["0x41"] = ["0x40"]
+    seeds, _, _ = match_unique(src, tgt)
+    assert ("0x30", "0x40") in _pairs(seeds)
+    return reassign(seeds, src, tgt, s_graph, t_graph)
+
+
+def test_reassign_moves_a_name_to_the_entry_its_callers_now_call():
+    # sqlite3VdbeAddOp4Int in 3.46: an inlined fast path in front of the old body,
+    # which kept the old bytes (so the hash paired it) under a new name.
+    found = _moved_entry(25)
+    moved = [m for m in found if m["source"]["address"] == "0x30"]
+    assert [(m["target"]["address"], m["method"], m["score"]) for m in moved] == [
+        ("0x41", "callgraph", 0.0)
+    ]
+    assert len(found) == 3 and "hash" not in moved[0]
+
+
+def test_reassign_keeps_a_pair_any_caller_still_calls():
+    found = _moved_entry(25, direct=True)
+    assert ("0x30", "0x40") in _pairs(found)
+
+
+def test_reassign_ignores_an_entry_far_larger_than_the_function():
+    # A caller that inlined the whole function is not its entry point.
+    assert ("0x30", "0x40") in _pairs(_moved_entry(400))
+
+
+def _pointer_called(entry_units: int) -> list[dict]:
+    """old, called only through a pointer, split: entry keeps c0, c1 and calls body."""
+    src = [_sized(f"0x1{i}", f"c{i}", 10) for i in range(3)] + [_sized("0x30", "old", 100)]
+    tgt = [_sized(f"0x2{i}", f"c{i}", 10) for i in range(3)]
+    tgt += [_sized("0x40", "body", 60), _sized("0x41", "entry", entry_units)]
+    s_graph = {"0x30": ["0x10", "0x11", "0x12"]}
+    t_graph = {"0x41": ["0x40", "0x20", "0x21"], "0x40": ["0x22"]}
+    seeds, _, _ = match_unique(src, tgt)
+    seeds.append(_pair("0x30", "0x40", "callgraph", 0.36))
+    return reassign(seeds, src, tgt, s_graph, t_graph)
+
+
+def test_reassign_moves_a_pointer_called_function_by_the_callees_it_lost():
+    # rtreecheck in 3.46: the callees its body pair lacks are called by the entry.
+    assert ("0x30", "0x41") in _pairs(_pointer_called(40))
+
+
+def test_reassign_by_callees_needs_an_entry_no_larger_than_the_function():
+    assert ("0x30", "0x40") in _pairs(_pointer_called(120))
