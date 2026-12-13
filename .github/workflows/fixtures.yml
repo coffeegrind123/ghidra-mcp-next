@@ -206,3 +206,29 @@ jobs:
           path: |
             tests/live/fixtures/emucall/emucall_x64.so
             tests/live/fixtures/emucall/emucall_x86.dll
+
+  fat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build a fat Mach-O dylib (x86_64 + arm64, no SDK, no imports)
+        working-directory: tests/live/fixtures/fat
+        run: |
+          set -eux
+          if ! command -v ld64.lld || ! command -v llvm-lipo; then sudo apt-get update && sudo apt-get install -y lld llvm; fi
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          LD64=$(command -v ld64.lld || ls /usr/lib/llvm-*/bin/ld64.lld | sort -V | tail -1)
+          LIPO=$(command -v llvm-lipo || ls /usr/lib/llvm-*/bin/llvm-lipo | sort -V | tail -1)
+          for arch in x86_64 arm64; do
+            "$CC" --target=$arch-apple-macos11 -O1 -fno-stack-protector -c fat.c -o fat-$arch.o
+            "$LD64" -dylib -arch $arch -platform_version macos 11.0 11.0 \
+              -install_name @rpath/libfat.dylib -o fat-$arch.dylib fat-$arch.o
+          done
+          "$LIPO" -create fat-x86_64.dylib fat-arm64.dylib -output libfat.dylib
+          "$LIPO" -info libfat.dylib
+          file libfat.dylib || true
+          sha256sum libfat.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fat-fixture
+          path: tests/live/fixtures/fat/libfat.dylib
