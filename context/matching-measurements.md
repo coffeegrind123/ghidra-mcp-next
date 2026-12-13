@@ -203,7 +203,7 @@ Same harness, corpus and truth as above (12.2, FDE restore). Precision / recall:
 |---|---|---|---|
 | liblzma 5.4.1 -> 5.8.1 (267) | 0.987 / 0.281 | 0.987 / 0.285 | 0.994 / 0.663 |
 | liblzma 5.8.1 -> 5.8.4 (296) | 1.000 / 0.216 | 1.000 / 0.216 | 1.000 / 0.466 |
-| libsqlite3 3.40.1 -> 3.46.1 (2031) | 0.998 / 0.437 | - | 0.994 / 0.847 |
+| libsqlite3 3.40.1 -> 3.46.1 (2031) | 0.998 / 0.437 | - | 0.994 / 0.847 (0.9965 / 0.850 with the split rule) |
 
 - fid_specific (propagate_documentation's default) is unchanged by callgraph: liblzma
   0.026 / 0.145 recall at precision 1.0, libsqlite3 0.993 / 0.071, the same pairs.
@@ -217,6 +217,22 @@ Same harness, corpus and truth as above (12.2, FDE restore). Precision / recall:
   support rule: 0.984 precision). The 9 left are btree / fts5 / rtree helpers
   (`sqlite3BtreeBeginTrans`, `sqlite3WalFindFrame`, `fts5RollbackMethod`, ...), four
   of them at 0.58-0.61.
+- Split functions (2026-12-13). 8 of those 9 wrong targets were functions new in 3.46:
+  the old function kept its name on a small wrapper and moved its body into a new
+  inner one (`sqlite3BtreeBeginTrans` -> `btreeBeginTrans`, `sqlite3IndexAffinityStr`
+  -> `computeIndexAffStr`, ...), and the inner one scored best. Signal: the source
+  function's mapped callers reach the candidate through one unmatched caller of it
+  more often than they call it directly. Of the pairs where that held, every wrong
+  one had the true counterpart as that caller and was no larger than the source
+  function; the two right ones had a 1597-instruction caller that grew. Rule (under
+  the global threshold, checked before the support rule): such a caller no larger
+  than the source function takes the pair instead. libsqlite3 0.994 / 0.847 -> 0.9965 /
+  0.850 (wrong 11 -> 6, 6 wrapper pairs, all right); liblzma both pairs unchanged
+  (0.994 / 0.663, 1.000 / 0.466: the rule never fires). Measured by replaying
+  `propagate` offline on its dumped inputs against the debug truth, then confirmed
+  end to end with the harness. Left: `fts5RollbackMethod` / `fts5RollbackToMethod`
+  (a chain shifted by one), `sqlite3WalFindFrame` (callers call both wrapper and
+  body), `rtreecheck`, plus one global fuzzy and one exact pair.
 - Against the others on libsqlite3: bsim 0.993 / 0.941, vt 0.996 / 0.795 (both clear
   the target's undo history). fuzzy + callgraph is at bsim's precision and keeps the
   history. Propagation adds no measurable time: 59 s against 104 s for fuzzy alone in
