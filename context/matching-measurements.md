@@ -347,3 +347,52 @@ Earlier (superseded where they conflict):
 
 Not measured yet: a cross-compiler pair (gcc vs clang, CI-built only), and a
 larger library (thousands of functions) for BSim's runtime.
+
+## Moved names and sub-threshold rivals (Ghidra 12.2, 2026-12-13)
+
+The 7 wrong pairs left on libsqlite3 after MD index, and liblzma far's 1, traced
+offline against the debug truth (tools in the 2026-12-13 work folder: `why.py`
+prints each wrong pair's real target, where the right one went and both call
+neighbourhoods; `full.py` replays global fuzzy, MD index and `propagate` from the
+dumps; `vote.py` prototyped the reassignment).
+
+- `sqlite3_errcode` <-> `sqlite3_extended_errcode`: global fuzzy paired errcode
+  with extended_errcode at 0.786; the right one scored 0.738. `match_fuzzy`
+  recorded rivals only at or above the threshold (0.75), so the margin never saw
+  it. Rivals now count from threshold - margin: the pair is left to the call graph,
+  which pairs both correctly (caller `openDatabase`). Applied to the neighbourhood
+  pass too (rivals from 0.30) it refused 3 right pairs (the `sqlite3Attach` /
+  `sqlite3Detach` twins, `fts5ExprPhraseFree.part.0`) and fixed nothing, so there
+  rivals still start at NEIGHBOUR_THRESHOLD.
+- Names that moved to a new entry point, `reassign` after `propagate`:
+  `sqlite3VdbeAddOp4Int` (exact: its old bytes live on as `addOp4IntSlow`; the
+  name is on a new 25-unit wrapper with an inlined fast path, larger than the
+  18-unit original) and liblzma's `lzma_crc32` (fuzzy to `lzma_crc32_generic`;
+  the name is now a 10-byte dispatch stub). In both, none of the source's 32 / 9
+  mapped callers call the paired target and all call one unmatched function.
+  Caller vote alone (majority, some callers still calling b) fired 4 more times,
+  all on right pairs moving to a shared helper (`sqlite3CorruptError`,
+  `sqlite3VdbeAddOp2`, ...); requiring no direct caller left only the 2 right
+  moves, at MIN_SUPPORT 2 or 3 and at any majority. Capped at twice the source's
+  size, for the grown 1597-instruction caller the wrapper rule met.
+- `rtreecheck` (called only through a function pointer): split into a 62-unit
+  entry and `rtreeCheckTable`. The callees its pair lacked
+  (`sqlite3_context_db_handle`, `sqlite3_free`, `sqlite3_result_error`) are called
+  by the entry. Rule only for functions with no matched caller: with one matched
+  caller allowed it moved `fts5MultiIterNew` wrongly. One case: thin evidence,
+  no wrong move on any of the three pairs.
+- Left (3): `fts5RollbackMethod` / `fts5RollbackToMethod` both inlined the same
+  body; in 3.46 one still does and the other calls the new `.isra` copy, so shape,
+  callees and callers are symmetric (only `fts5InitVtab`'s call to the copy breaks
+  it). `sqlite3WalFindFrame`'s name moved to a stub with no calls in or out and no
+  signature, while its body and every caller went to `walFindFrame`.
+
+Offline, right / wrong: libsqlite3 1810 / 7 -> 1814 / 3, liblzma far 213 / 1 ->
+214 / 0, close 214 / 0 unchanged. End to end (harness, 12.2), fuzzy + callgraph:
+
+| | before | now |
+|---|---|---|
+| liblzma 5.4.1 -> 5.8.1 (267) | 0.995 / 0.790 | 1.000 / 0.794 |
+| liblzma 5.8.1 -> 5.8.4 (296) | 1.000 / 0.662 | 1.000 / 0.662 |
+| libsqlite3 3.40.1 -> 3.46.1 (2031) | 0.9961 / 0.889 | 0.9983 / 0.891 |
+| liblzma 5.8.5 gcc -> clang (253) | 1.000 / 0.004 | 1.000 / 0.004 |
