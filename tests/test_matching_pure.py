@@ -295,3 +295,43 @@ def test_no_signatures_no_similarity():
     tgt = [_h("0x20", "p"), _h("0x40", "new")]
     seeds, _, _ = match_unique(src, tgt)
     assert propagate(seeds, src, tgt, {"0x10": ["0x30"]}, {"0x20": ["0x40"]}) == []
+
+
+def test_split_function_pairs_with_its_wrapper_not_the_moved_body():
+    # 3.40 -> 3.46 style refactor: old's body moved into a new "inner"; old's name
+    # became a small wrapper that calls it. Callers still call the wrapper, so the
+    # source's callers reach inner only through it: old pairs with the wrapper.
+    src = [_h("0x10", "p0"), _h("0x11", "p1"), _h("0x12", "c0"), _h("0x13", "c1")]
+    src += [_h("0x30", "old")]
+    tgt = [_h("0x20", "p0"), _h("0x21", "p1"), _h("0x22", "c0"), _h("0x23", "c1")]
+    tgt += [_h("0x40", "inner"), _h("0x41", "wrap")]
+    s_graph = {"0x10": ["0x30"], "0x11": ["0x30"], "0x30": ["0x12", "0x13"]}
+    t_graph = {"0x20": ["0x41"], "0x21": ["0x41"], "0x41": ["0x40"], "0x40": ["0x22", "0x23"]}
+    seeds, _, _ = match_unique(src, tgt)
+    wrapper = {**_neighbour_sig("0x41", ["w"]), "instructions": 5, "blocks": 1, "edges": 0}
+    sigs = (
+        [_neighbour_sig("0x30", ["a", "b", "c", "d"])],
+        [_neighbour_sig("0x40", ["a", "x", "y", "z"]), wrapper],
+    )
+    found = propagate(seeds, src, tgt, s_graph, t_graph, sigs, 0.75)
+    assert _pairs(found) == [("0x30", "0x41")]
+    assert found[0]["method"] == "callgraph"
+
+
+def test_a_grown_caller_is_not_taken_for_a_wrapper():
+    # Same shape, but the function in between is larger than old: a caller that
+    # grew (inlined more), not a wrapper left behind. The similar pair stands.
+    src = [_h("0x10", "p0"), _h("0x11", "p1"), _h("0x12", "c0"), _h("0x13", "c1")]
+    src += [_h("0x30", "old")]
+    tgt = [_h("0x20", "p0"), _h("0x21", "p1"), _h("0x22", "c0"), _h("0x23", "c1")]
+    tgt += [_h("0x40", "inner"), _h("0x41", "big")]
+    s_graph = {"0x10": ["0x30"], "0x11": ["0x30"], "0x30": ["0x12", "0x13"]}
+    t_graph = {"0x20": ["0x41"], "0x21": ["0x41"], "0x41": ["0x40"], "0x40": ["0x22", "0x23"]}
+    seeds, _, _ = match_unique(src, tgt)
+    big = {**_neighbour_sig("0x41", ["w"]), "instructions": 400}
+    sigs = (
+        [_neighbour_sig("0x30", ["a", "b", "c", "d"])],
+        [_neighbour_sig("0x40", ["a", "x", "y", "z"]), big],
+    )
+    found = propagate(seeds, src, tgt, s_graph, t_graph, sigs, 0.75)
+    assert _pairs(found) == [("0x30", "0x40")]

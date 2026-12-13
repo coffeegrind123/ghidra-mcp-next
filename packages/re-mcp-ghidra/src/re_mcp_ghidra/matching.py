@@ -175,6 +175,7 @@ def match_unique(source: list[dict], target: list[dict]) -> tuple[list[dict], in
 # scoring under the global threshold. Measured (matching-measurements.md "Call-graph
 # propagation"): libsqlite3 3.40->3.46 precision 0.994 at recall 0.847 (fuzzy alone
 # 0.998 / 0.437); without the support rule 0.984; liblzma's first wrong pair at 0.331.
+# With the split-function rule (propagate's docstring) 0.9965 / 0.850.
 NEIGHBOUR_THRESHOLD = 0.35
 MIN_SUPPORT = 2
 
@@ -213,6 +214,15 @@ def propagate(
     so NEIGHBOUR_THRESHOLD is lower than the global one. A pair scoring under
     threshold also needs MIN_SUPPORT matched callers or callees that map onto
     each other.
+
+    A function split in two keeps its name on a small wrapper and moves its body
+    into a new inner function, which then scores best. When more of the source
+    function's mapped callers reach that candidate through one unmatched caller of
+    it than call it directly, and that caller is no larger than the source
+    function, the source pairs with that caller (the wrapper) instead:
+
+        source:  p0, p1 -> old -> c0, c1
+        target:  p0, p1 -> wrap -> inner -> c0, c1      old pairs with wrap
     """
     s_items = {i["address"]: i for i in source if i["hash"] is not None}
     t_items = {i["address"]: i for i in target if i["hash"] is not None}
@@ -227,7 +237,7 @@ def propagate(
     new: list[dict] = []
     queue: list[tuple[str, str]] = sorted(s_to_t.items(), reverse=True)
 
-    def pair(s: str, t: str, how: str, score: float | None = None) -> None:
+    def pair(s: str, t: str, how: str, score: float | None = None, hashed: bool = True) -> None:
         s_to_t[s], t_to_s[t] = t, s
         queue.append((s, t))
         si, ti = s_names[s], t_names[t]
@@ -240,10 +250,10 @@ def propagate(
             },
             "method": how,
         }
-        if score is None:
-            found["hash"] = si["hash"]
-        else:
+        if score is not None:
             found["score"] = score
+        elif hashed:
+            found["hash"] = si["hash"]
         new.append(found)
 
     def unique_by_hash(addresses, items, done) -> dict[str, str]:
@@ -271,6 +281,12 @@ def propagate(
             if s_open and t_open:
                 for m in match_fuzzy(s_open, t_open, NEIGHBOUR_THRESHOLD):
                     a, b = m["source"]["address"], m["target"]["address"]
+                    w = wrapper(a, b) if m["score"] < threshold else None
+                    if w is not None:
+                        if w in t_names:
+                            score = similarity(s_sigs[a], t_sigs[w]) if w in t_sigs else None
+                            pair(a, w, "callgraph", score, hashed=False)
+                        continue
                     if (
                         m["score"] < threshold
                         and len(context(a, s_graph, s_to_t) & context(b, t_graph, None))
@@ -278,6 +294,27 @@ def propagate(
                     ):
                         continue
                     pair(a, b, "callgraph", m["score"])
+
+    def size(a: str, sigs: dict, items: dict) -> int:
+        if a in sigs:
+            return sigs[a]["instructions"]
+        return items[a].get("code_units", 0) if a in items else 0
+
+    def wrapper(a: str, b: str) -> str | None:
+        """b's unmatched caller that a's mapped callers reach b through, if a wrapper."""
+        mine = {s_to_t[n] for n in s_graph[1].get(a, ()) if n in s_to_t}
+        b_callers = set(t_graph[1].get(b, ()))
+        direct = len(mine & b_callers)
+        best, via = None, direct
+        for w in sorted(b_callers):
+            if w == b or w in t_to_s:
+                continue
+            reach = len(mine & set(t_graph[1].get(w, ())))
+            if reach > via:
+                best, via = w, reach
+        if best is None or size(best, t_sigs, t_items) > size(a, s_sigs, s_items):
+            return None
+        return best
 
     def context(a: str, graph, to_other: dict[str, str] | None) -> frozenset:
         keys = set()
@@ -734,11 +771,13 @@ def register_matching_tools(mcp: FastMCP, pool: WorkerPoolProvider) -> None:
         matches, each at least threshold and clearly ahead of its next-best.
         callgraph then pairs the callers and callees of matched pairs (method
         "callgraph"): by a hash unique among them, and with fuzzy by similarity
-        among them; on a large library this doubled fuzzy's recall. Returns
+        among them (a function split into a wrapper and a new body pairs with the
+        wrapper); on a large library this doubled fuzzy's recall. Returns
         {algorithm, matched, fuzzy, callgraph, matches: [{source: {address, name},
-        target: {address, name, is_default_name}, method, hash | score,
-        second_best | correlators}] (one page, by target address), has_more,
-        ambiguous, source_too_small, source_hashed, target_hashed}.
+        target: {address, name, is_default_name}, method, hash | score (neither
+        for a wrapper too small to score), second_best | correlators}] (one page,
+        by target address), has_more, ambiguous, source_too_small, source_hashed,
+        target_hashed}.
         """
         found = await find_matches(
             pool,
