@@ -46,6 +46,7 @@ signature and documentation.
 | `mark_capabilities` |  | Bookmark every capa match (type Info) so it shows in Ghidra's bookmark view. |
 | `mark_trap_functions` |  | Mark find_trap_functions' results noreturn, in one undo step. |
 | `reanalyze_range` |  | Disassemble from start_address to end_address, then rerun auto-analysis. |
+| `recover_jump_tables` |  | Recover x86-64 relative jump tables Ghidra missed or left short. |
 | `run_auto_analysis` |  | Run Ghidra's auto-analysis again on the open program, and wait. |
 | `score_documentation` |  | Rank functions by how much documentation they still need, worst first. |
 | `set_program_option` |  | Change one option stored in the program; saved with the database. |

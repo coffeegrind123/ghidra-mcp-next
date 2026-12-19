@@ -691,6 +691,77 @@ after, 5 before. Clearing (`targets=[]`) deletes the references, the `switch` an
 `case_` labels and the namespace once empty; a `format_` label is kept, and on 12.1+
 an override keeps the format it had.
 
+## Relative jump tables (recover_jump_tables)
+
+Follows the coverage finding above (116 executed ls blocks behind unresolved tables).
+Measured on 12.2 (2026-12-19) on the same analysed ls (Rust coreutils, 23,574
+functions; work folder `ghidra-mcp-next-work/2026-12-19/cov/m/`). Shape and length
+rules are pure (`re_mcp_ghidra.jump_tables`, `tests/test_jump_tables_pure.py`); the
+Ghidra side is in `tools/switches.py`, next to set_switch_override, whose writes it
+shares (`_replace_targets`).
+
+- Scale: ls has 1,598 `JMP reg`; 940 have the relative-table shape (`LEA t,[T]`,
+  `MOVSXD x,[t+i*4]`, `ADD x,t` or `ADD t,x`, `JMP`), 546 of them with no
+  COMPUTED_JUMP reference at all. Ghidra's own Decompiler Switch Analysis had run
+  (273 `switchD_` namespaces): no reference often only means the analyzer did not
+  write any, while decompile_function recovers the switch itself (0x20ec7c:
+  `switch(uVar20 - 1)`, 4 cases, 0 references). An override there changes the
+  decompiler's output (`switch(uVar20)`), so `override="auto"` decompiles each
+  affected function first and overrides only jumps it does not recover, plus every
+  jump of a function that fails; references and code are written for all.
+- Shape from operands and p-code, not mnemonic text: each instruction becomes the
+  registers it writes (p-code outputs, folded to the 64-bit register), whether it
+  sets flags (CF/ZF/SF/OF/PF/AF outputs), a constant it writes (a RIP-relative LEA
+  is `COPY const` in x86-64 SLEIGH), and its LOAD address as base + index*scale +
+  disp. The path to the jump is walked back through instructions with exactly one
+  predecessor (a fallthrough with no jump into it, or one jump), at most 64, and
+  stops where paths merge. Other instructions sit between the four (`MOV
+  [RSP+0x60],RDX` at 0x1fb3c2) and the LEA is often hoisted before a merge (197 of
+  the 940): then constant propagation (SymbolicPropogator over the function) gives
+  the base register's value at the load.
+- Length rules, checked against the decompiler where it recovers the table (its
+  case labels; `getCases()` also lists the default, `getLoadTables()` is empty):
+  `bound` (`CMP i,N` + JA/JAE falling into the table, JBE/JB jumping into it, with
+  zero-extending moves and copies of the index between) agreed 343 of 344, the one
+  longer table having a value the decompiler pruned. `mask` (`AND i,2^k-1`) is only a
+  cap: 14 tables under `AND 7` hold 6 entries (a Rust pointer tag; entry 6 lands
+  inside the next function's LEA). `enum_fold` (`CMP s,N; CMOVNZ i,s`, Rust's niche)
+  gives N. `next_reference` (up to the next address something refers to as data;
+  at most 256 for a byte index, else 1024) agreed 35 times; in 33 more the decompiler
+  was the one wrong (its extra cases point at the table in .rodata: 0x22d775 reads 14
+  entries of an 8-entry table), in 4 it may be right (overlapping tables) and ours
+  shorter. Two kinds of reference must be skipped for it: flow references (Ghidra's
+  own bad switch guesses jump into tables, 0x26bb5f) and reads by an indexed
+  MOVSXD (constant propagation records the element a known index loads, 0x646b28):
+  both stopped a real table after one entry.
+- Entries: exact rules (bound, enum_fold) take the table whole or not at all; the
+  others stop at the first bad entry. Bad: outside initialized executable memory,
+  more than 1 MiB from the jump, inside another function's body, inside an existing
+  instruction, defined data, or not decodable. At another function's entry is bad
+  for guessed lengths only: 2 of 5,163 bounded-table targets were functions Ghidra
+  had made at case labels (`caseD_4`). Targets are disassembled one at a time in
+  table order, since an entry past the end of a guessed table can decode until an
+  earlier target's flow covers it (0x27dc57: entry 42 inside the next switch's LEA);
+  a guessed table is cut there (56 tables). A guessed table that would drop a good
+  target the jump already had is short and left alone (10).
+- Real-size run (whole program, override=auto, verify, the drcov label; one undo
+  step, 261 s): 1,854 register jumps scanned in 4 rounds (new code holds more
+  tables), 570 not tables, 249 already complete, 1,017 applied (230 bound, 41 mask,
+  2 enum_fold, 744 next_reference), 18 skipped with reasons, 701 overrides, 6,613
+  targets made code. 280 functions failed to decompile before; 257 decompile after;
+  23 still fail with "Bad instruction count exceeded". Coverage: executed blocks no
+  flow reaches, 45 before, 0 after; executed ranges with undisassembled bytes, 50
+  before, 3 after (measured one revision earlier, before the next-reference and
+  dropped-target fixes).
+- Saved for real (2026-12-20, a copy of the project, 282 s, same counts as the
+  rolled-back run): saved, closed and reopened, a re-import of the drcov log reports
+  not_disassembled_count 0 (116 before). A second run on the reopened program finds
+  1,260 tables complete and applies 4: three `mask` tables where Ghidra's analysis
+  had 7 references for 6 entries (the first run skipped them as "would drop", since
+  the bogus 7th target only lay inside another function once other bodies had
+  grown) and one new table in code the first run made. A guessed table cut back to
+  the references it already has counts as complete (it was reported as applied).
+
 ## Bitfields (add_struct_member "base:bits")
 
 Measured on 12.2 (2026-12-06, an `execute` probe on `peapp.exe`, uint members):

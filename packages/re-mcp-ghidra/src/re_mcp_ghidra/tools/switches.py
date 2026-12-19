@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra import cancel
 from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
@@ -22,7 +23,13 @@ from re_mcp_ghidra.helpers import (
     format_address,
     paginate_iter,
     resolve_address,
+    resolve_function,
 )
+from re_mcp_ghidra.jump_tables import ENTRY_SIZE, EXACT_RULES, Insn, Mem, NoMatch, Shape
+from re_mcp_ghidra.jump_tables import accepted as jt_accepted
+from re_mcp_ghidra.jump_tables import match as jt_match
+from re_mcp_ghidra.jump_tables import table_length as jt_table_length
+from re_mcp_ghidra.jump_tables import with_base as jt_with_base
 from re_mcp_ghidra.session import session
 
 
@@ -111,6 +118,743 @@ def _new_override(func, addr, dests):
     if hasattr(JumpTable, "getFormatOverride"):
         return JumpTable(addr, dests, True, JumpTable.getFormatOverride(func, addr))
     return JumpTable(addr, dests, True)
+
+
+def _replace_targets(program, func, insn, dests: list, *, override: bool) -> int:
+    """Make *dests* the computed jump's targets, inside the caller's transaction.
+
+    Replaces its COMPUTED_JUMP references, clears any stored override and, with
+    *override*, writes a new one; grows the function's body over the targets.
+    Empty *dests* only clears. Returns how many references it had before.
+    """
+    from ghidra.app.cmd.function import CreateFunctionCmd  # noqa: PLC0415
+    from ghidra.program.model.symbol import RefType, SourceType  # noqa: PLC0415
+    from java.util import ArrayList  # noqa: PLC0415
+
+    refs = program.getReferenceManager()
+    addr = insn.getAddress()
+    old = [r for r in insn.getReferencesFrom() if r.getReferenceType() == RefType.COMPUTED_JUMP]
+    for ref in old:
+        refs.delete(ref)
+    _clear_override(program, func, addr)
+    if dests:
+        for dest in dests:
+            insn.addOperandReference(0, dest, RefType.COMPUTED_JUMP, SourceType.USER_DEFINED)
+        if override:
+            jdests = ArrayList()
+            for dest in dests:
+                jdests.add(dest)
+            _new_override(func, addr, jdests).writeOverride(func)
+        CreateFunctionCmd.fixupFunctionBody(program, func, job_monitor())
+    return len(old)
+
+
+# ---------------------------------------------------------------------------
+# Relative jump tables (recover_jump_tables). The shape and length rules are pure,
+# in re_mcp_ghidra.jump_tables; this part reads Ghidra instructions into them,
+# checks each table entry and applies the targets. design.md "Relative jump tables".
+# ---------------------------------------------------------------------------
+
+_FLAG_REGISTERS = frozenset({"CF", "PF", "AF", "ZF", "SF", "OF"})
+# Instructions walked back from a jump for its table load, base and bound.
+_PATH_LIMIT = 64
+# New code from one round's targets can hold more tables; ls needed one more round.
+_MAX_ROUNDS = 4
+# A case target farther than this from its jump is not one of its cases.
+_MAX_SPAN = 1 << 20
+_SAMPLE = 50
+# drcov coverage is stored per label in this property map (tools/coverage.py).
+_COVERAGE_MAP_PREFIX = "coverage:"
+_DECOMPILE_TIMEOUT_S = 60
+
+
+class JumpTableRow(BaseModel):
+    """One relative jump table the tool found incomplete."""
+
+    address: str = Field(description="The jump (hex).")
+    function: str = Field(description="Its function.")
+    table: str = Field(description="Table start (hex).")
+    entries: int = Field(description="Entries taken.")
+    length_rule: str = Field(description="bound, enum_fold, mask or next_reference.")
+    rule_at: str | None = Field(description="Instruction that gave the length (hex).")
+    refs_before: int = Field(description="Jump references it had before.")
+    disassembled: int = Field(description="Targets made code.")
+    override: bool = Field(description="Override written.")
+    decompiler: str = Field(description="Before: recovered, not_recovered, failed, not_checked.")
+    executed: int | None = Field(description="Targets the coverage label ran.")
+    status: str = Field(description="applied or skipped.")
+    reason: str = Field(default="", description="Why skipped, or where a guess was cut.")
+    round: int = Field(description="Round that found it.")
+
+
+class RecoverJumpTablesResult(BaseModel):
+    supported: bool = Field(description="False unless x86-64.")
+    note: str = Field(default="", description="Why unsupported.")
+    scanned: int = Field(description="Register jumps examined.")
+    not_tables: int = Field(description="Of those, not relative tables.")
+    complete: int = Field(description="Tables already complete.")
+    applied: int = Field(description="Tables applied.")
+    skipped: int = Field(description="Tables skipped (see reason).")
+    overrides: int = Field(description="Overrides written.")
+    disassembled: int = Field(description="Targets made code.")
+    rounds: int = Field(description="Rounds that found tables.")
+    items: list[JumpTableRow] = Field(description="Applied and skipped tables, by address.")
+    total: int = Field(description="Items before limit.")
+    has_more: bool = Field(description="More than limit.")
+    executed_unreached: list[str] | None = Field(
+        default=None,
+        description=f"With label: executed blocks no flow reaches (first {_SAMPLE}).",
+    )
+    executed_unreached_count: int | None = Field(default=None, description="All of them.")
+    failed_before: list[str] | None = Field(
+        default=None, description="Functions that did not decompile before."
+    )
+    decompiles_now: list[str] | None = Field(default=None, description="With verify: now do.")
+    still_failing: list[str] | None = Field(default=None, description="With verify: still not.")
+
+
+def _x86_64(program) -> bool:
+    lang = program.getLanguage()
+    return str(lang.getProcessor()) == "x86" and int(lang.getLanguageDescription().getSize()) == 64
+
+
+def _top(reg) -> str:
+    while reg.getParentRegister() is not None:
+        reg = reg.getParentRegister()
+    return str(reg.getName())
+
+
+def _signed64(v: int) -> int:
+    v &= (1 << 64) - 1
+    return v - (1 << 64) if v >> 63 else v
+
+
+def _add_terms(a: dict | None, b: dict | None, sign: int = 1) -> dict | None:
+    if a is None or b is None:
+        return None
+    out = dict(a)
+    for k, v in b.items():
+        out[k] = out.get(k, 0) + sign * v
+    return {k: v for k, v in out.items() if v or k is None}
+
+
+def _scale(a: dict | None, c: dict | None) -> dict | None:
+    if a is None or c is None or set(c) != {None}:
+        return None
+    return {k: v * c[None] for k, v in a.items()}
+
+
+def _pcode_shape(program, ins):
+    """(writes, sets_flags, const, mem) read from the instruction's p-code.
+
+    Each value is tracked as a sum of register terms and a constant, which is all
+    an address computation or a LEA needs.
+    """
+    from ghidra.program.model.pcode import PcodeOp  # noqa: PLC0415
+
+    temps: dict[int, dict | None] = {}
+    writes: set[str] = set()
+    flags = False
+    const = None
+    mem = None
+
+    def term(vn) -> dict | None:
+        if vn.isConstant():
+            return {None: int(vn.getOffset())}
+        if vn.isRegister():
+            reg = program.getRegister(vn)
+            return None if reg is None else {_top(reg): 1}
+        if vn.isUnique():
+            return temps.get(int(vn.getOffset()))
+        return None
+
+    for op in ins.getPcode():
+        code = op.getOpcode()
+        ins_ = [op.getInput(k) for k in range(op.getNumInputs())]
+        if code in (PcodeOp.COPY, PcodeOp.INT_ZEXT, PcodeOp.INT_SEXT):
+            value = term(ins_[0])
+        elif code == PcodeOp.INT_ADD:
+            value = _add_terms(term(ins_[0]), term(ins_[1]))
+        elif code == PcodeOp.INT_SUB:
+            value = _add_terms(term(ins_[0]), term(ins_[1]), -1)
+        elif code == PcodeOp.INT_MULT:
+            a, b = term(ins_[0]), term(ins_[1])
+            value = _scale(a, b) if b is not None and set(b) == {None} else _scale(b, a)
+        elif code == PcodeOp.INT_LEFT:
+            b = term(ins_[1])
+            value = _scale(term(ins_[0]), {None: 1 << b[None]}) if b and set(b) == {None} else None
+        else:
+            value = None
+        if code == PcodeOp.LOAD and mem is None:
+            mem = _mem(term(ins_[1]))
+
+        out = op.getOutput()
+        if out is None:
+            continue
+        if out.isUnique():
+            temps[int(out.getOffset())] = value
+            continue
+        if not out.isRegister():
+            continue
+        reg = program.getRegister(out)
+        if reg is None:
+            continue
+        if str(reg.getName()) in _FLAG_REGISTERS:
+            flags = True
+            continue
+        writes.add(_top(reg))
+        if value is not None and set(value) == {None}:
+            const = _signed64(value[None]) & ((1 << 64) - 1)
+    return frozenset(writes), flags, const, mem
+
+
+def _mem(expr: dict | None) -> Mem | None:
+    if expr is None:
+        return None
+    regs = [(k, v) for k, v in expr.items() if k is not None]
+    disp = _signed64(expr.get(None, 0))
+    if len(regs) == 1:
+        reg, coef = regs[0]
+        return Mem(base=reg, disp=disp) if coef == 1 else Mem(index=reg, scale=coef, disp=disp)
+    if len(regs) == 2:
+        (r1, c1), (r2, c2) = regs
+        if c1 != 1 and c2 == 1:
+            (r1, c1), (r2, c2) = (r2, c2), (r1, c1)
+        if c1 == 1:
+            return Mem(base=r1, index=r2, scale=c2, disp=disp)
+    return None
+
+
+def _to_insn(program, ins, edge: str) -> Insn:
+    from ghidra.program.model.lang import OperandType  # noqa: PLC0415
+
+    regs: list[str | None] = []
+    sizes: list[int] = []
+    imms: list[int | None] = []
+    for k in range(ins.getNumOperands()):
+        kind = ins.getOperandType(k)
+        reg = ins.getRegister(k) if OperandType.isRegister(kind) else None
+        if reg is not None and not OperandType.isDynamic(kind):
+            regs.append(_top(reg))
+            sizes.append(int(reg.getMinimumByteSize()))
+        else:
+            regs.append(None)
+            sizes.append(0)
+        scalar = ins.getScalar(k) if OperandType.isScalar(kind) else None
+        imms.append(None if scalar is None else int(scalar.getUnsignedValue()))
+    writes, flags, const, mem = _pcode_shape(program, ins)
+    return Insn(
+        address=int(ins.getAddress().getOffset()),
+        mnemonic=str(ins.getMnemonicString()).upper(),
+        regs=tuple(regs),
+        sizes=tuple(sizes),
+        imms=tuple(imms),
+        mem=mem,
+        const=const,
+        writes=writes,
+        sets_flags=flags,
+        edge=edge,
+    )
+
+
+def _predecessor(listing, refs, ins):
+    """The one instruction that runs before *ins*, and how ("fall" / "taken"), or None.
+
+    Stops where paths merge: a jump into an instruction its neighbour falls into,
+    or more than one jump into it.
+    """
+    addr = ins.getAddress()
+    into = [
+        r
+        for r in refs.getReferencesTo(addr)
+        if r.getReferenceType().isFlow() and not r.getReferenceType().isCall()
+    ]
+    prev = listing.getInstructionBefore(addr)
+    falls = prev is not None and prev.getFallThrough() is not None
+    falls = falls and prev.getFallThrough().equals(addr)
+    if falls and not into:
+        return prev, "fall"
+    if not falls and len(into) == 1:
+        src = listing.getInstructionAt(into[0].getFromAddress())
+        if src is not None:
+            return src, "taken"
+    return None, None
+
+
+def _path(program, jump) -> list[Insn]:
+    listing = program.getListing()
+    refs = program.getReferenceManager()
+    path = [_to_insn(program, jump, "fall")]
+    seen = {int(jump.getAddress().getOffset())}
+    cur = jump
+    for _ in range(_PATH_LIMIT):
+        prev, edge = _predecessor(listing, refs, cur)
+        if prev is None or int(prev.getAddress().getOffset()) in seen:
+            break
+        seen.add(int(prev.getAddress().getOffset()))
+        path.append(_to_insn(program, prev, edge))
+        cur = prev
+    return path
+
+
+def _propagated_base(program, func, load_addr, reg_name: str, cache: dict) -> int | None:
+    """The table base register's constant value at the load, by constant propagation.
+
+    For a LEA hoisted out of a loop or set before a merge, where the path stops.
+    """
+    from ghidra.app.plugin.core.analysis import (  # noqa: PLC0415
+        ConstantPropagationContextEvaluator,
+    )
+    from ghidra.program.util import SymbolicPropogator  # noqa: PLC0415
+
+    if func is None:
+        return None
+    key = int(func.getEntryPoint().getOffset())
+    prop = cache.get(key)
+    if prop is None:
+        prop = SymbolicPropogator(program)
+        evaluator = ConstantPropagationContextEvaluator(job_monitor(), True)
+        prop.flowConstants(func.getEntryPoint(), func.getBody(), evaluator, False, job_monitor())
+        cache[key] = prop
+    reg = program.getRegister(reg_name)
+    value = prop.getRegisterValue(load_addr, reg) if reg is not None else None
+    if value is None or value.isRegisterRelativeValue():
+        return None
+    return int(value.getValue()) & ((1 << 64) - 1)
+
+
+def _bad_target(program, target, jump, func, exact: bool) -> str | None:
+    """Why *target* cannot be a case of *jump* in *func*, or None.
+
+    A case inside another function's body is wrong. One at another function's
+    entry is a case Ghidra made a function of (2 of 5,163 bounded-table targets in
+    ls, both caseD_ labels), so it passes for an exact length only.
+    """
+    from ghidra.app.util import PseudoDisassembler  # noqa: PLC0415
+
+    block = program.getMemory().getBlock(target)
+    if block is None or not block.isExecute() or not block.isInitialized():
+        return "not in executable memory"
+    if abs(int(target.getOffset()) - int(jump.getAddress().getOffset())) > _MAX_SPAN:
+        return "too far from the jump"
+    owner = program.getFunctionManager().getFunctionContaining(target)
+    if owner is not None and func is not None and not owner.equals(func):
+        if not owner.getEntryPoint().equals(target):
+            return f"inside {owner.getName()}"
+        if not exact:
+            return f"at the entry of {owner.getName()}"
+    listing = program.getListing()
+    ins = listing.getInstructionContaining(target)
+    if ins is not None:
+        if not ins.getAddress().equals(target):
+            return f"inside the instruction at {format_address(ins.getAddress().getOffset())}"
+        return None
+    if listing.getDefinedDataContaining(target) is not None:
+        return "defined data"
+    try:
+        if PseudoDisassembler(program).disassemble(target) is None:
+            return "does not decode"
+    except Exception:
+        return "does not decode"
+    return None
+
+
+def _next_reference(program, table, cap: int) -> int | None:
+    """The next address after *table* that something refers to as data.
+
+    Two kinds of reference do not mark the next object and are passed over (both
+    stopped real ls tables after one entry): a flow reference (Ghidra's own wrong
+    switch guesses jump into tables), and a read by an indexed MOVSXD (constant
+    propagation leaves the element a table load reads with a known index).
+    None past *cap* entries.
+    """
+    refs = program.getReferenceManager()
+    listing = program.getListing()
+    end = int(table.getOffset()) + cap * ENTRY_SIZE
+    it = refs.getReferenceDestinationIterator(table.add(1), True)
+    while it.hasNext():
+        dest = it.next()
+        if int(dest.getOffset()) >= end:
+            return None
+        for ref in refs.getReferencesTo(dest):
+            if ref.getReferenceType().isFlow():
+                continue
+            src = listing.getInstructionAt(ref.getFromAddress())
+            if src is not None and str(src.getMnemonicString()).upper() == "MOVSXD":
+                continue
+            return int(dest.getOffset())
+    return None
+
+
+def _read_table(program, jump, func, shape: Shape):
+    """(targets, first bad entry or None, its reason) for *shape*'s table."""
+    memory = program.getMemory()
+    base = jump.getAddress().getNewAddress(shape.base)
+    table = jump.getAddress().getNewAddress(shape.table)
+    exact = shape.rule in EXACT_RULES
+    length = jt_table_length(shape, _next_reference(program, table, shape.cap))
+    targets = []
+    valid = []
+    reasons = []
+    for k in range(length):
+        try:
+            target = base.add(int(memory.getInt(table.add(k * ENTRY_SIZE))))
+            reason = _bad_target(program, target, jump, func, exact)
+        except Exception:
+            target, reason = None, "unreadable entry"
+        targets.append(target)
+        valid.append(reason is None)
+        reasons.append(reason)
+        if reason is not None:
+            break
+    take, bad = jt_accepted(valid, shape.rule)
+    return targets[:take], bad, (reasons[bad] if bad is not None else "")
+
+
+def _disassemble_targets(program, targets) -> tuple[set[int], int | None]:
+    """Disassemble the targets one by one in table order (following flow).
+
+    Returns the offsets made code, and the first entry that is not an instruction
+    start afterwards (None if all are): an entry past the real end of a guessed
+    table can look like code until an earlier target's flow covers it (ls 0x27dc57:
+    entry 42 lands inside the LEA of the next switch).
+    """
+    from ghidra.app.cmd.disassemble import DisassembleCommand  # noqa: PLC0415
+
+    listing = program.getListing()
+    made: set[int] = set()
+    for k, target in enumerate(targets):
+        if listing.getInstructionAt(target) is not None:
+            continue
+        if listing.getInstructionContaining(target) is not None:
+            return made, k
+        DisassembleCommand(target, None, True).applyTo(program, job_monitor())
+        if listing.getInstructionAt(target) is None:
+            return made, k
+        made.add(int(target.getOffset()))
+    return made, None
+
+
+def _dropped(program, ins, func, known, targets) -> list:
+    """Good targets the jump already has that *targets* leaves out.
+
+    From a guessed length they mean the guess is short, so the table is left alone.
+    """
+    want = {int(t.getOffset()) for t in targets}
+    return [
+        a
+        for a in known
+        if int(a.getOffset()) not in want and _bad_target(program, a, ins, func, exact=True) is None
+    ]
+
+
+def _computed_refs(ins) -> list:
+    from ghidra.program.model.symbol import RefType  # noqa: PLC0415
+
+    return [
+        r.getToAddress()
+        for r in ins.getReferencesFrom()
+        if r.getReferenceType() == RefType.COMPUTED_JUMP
+    ]
+
+
+def _register_jumps(program, view):
+    from ghidra.program.model.lang import OperandType  # noqa: PLC0415
+
+    it = program.getListing().getInstructions(view, True)
+    while it.hasNext():
+        ins = it.next()
+        if not _computed_jump(ins) or ins.getNumOperands() != 1:
+            continue
+        if OperandType.isRegister(ins.getOperandType(0)) and not OperandType.isDynamic(
+            ins.getOperandType(0)
+        ):
+            yield ins
+
+
+def _decompiled_tables(res) -> dict[int, int]:
+    """Switches the decompiler recovered in one function: jump offset -> case count."""
+    out: dict[int, int] = {}
+    for table in res.getHighFunction().getJumpTables():
+        out[int(table.getSwitchAddress().getOffset())] = len(table.getCases())
+    return out
+
+
+def _executed_unreached(program, covered, view) -> list[str]:
+    """Starts of covered ranges in *view* that no instruction or flow reaches."""
+    listing = program.getListing()
+    refs = program.getReferenceManager()
+    fm = program.getFunctionManager()
+    out = []
+    for rng in covered.intersect(view).getAddressRanges():
+        start = rng.getMinAddress()
+        if fm.getFunctionAt(start) is not None:
+            continue
+        ins = listing.getInstructionAt(start)
+        if ins is not None:
+            prev, _ = _predecessor(listing, refs, ins)
+            reached = prev is not None or any(
+                r.getReferenceType().isFlow() for r in refs.getReferencesTo(start)
+            )
+            if reached:
+                continue
+        out.append(format_address(start.getOffset()))
+    return out
+
+
+def _addr(program, offset: int):
+    return program.getAddressFactory().getDefaultAddressSpace().getAddress(offset)
+
+
+def _row(ins, func, shape: Shape, round_: int, **kw) -> dict:
+    row = {
+        "address": format_address(ins.getAddress().getOffset()),
+        "function": str(func.getName()) if func is not None else "",
+        "table": format_address(shape.table) if shape.table is not None else "",
+        "entries": 0,
+        "length_rule": shape.rule,
+        "rule_at": format_address(shape.rule_at) if shape.rule_at is not None else None,
+        "refs_before": len(_computed_refs(ins)),
+        "disassembled": 0,
+        "override": False,
+        "decompiler": "not_checked",
+        "executed": None,
+        "status": "skipped",
+        "reason": "",
+        "round": round_,
+    }
+    row.update(kw)
+    return row
+
+
+def _scan(program, view, handled: set, stats: dict, prop_cache: dict) -> list:
+    """Matched tables among the register jumps in *view* not handled yet."""
+    fm = program.getFunctionManager()
+    found = []
+    for ins in _register_jumps(program, view):
+        cancel.check()
+        key = int(ins.getAddress().getOffset())
+        if key in handled:
+            continue
+        handled.add(key)
+        stats["scanned"] += 1
+        shape = jt_match(_path(program, ins))
+        if isinstance(shape, NoMatch):
+            stats["not_tables"] += 1
+            continue
+        func = fm.getFunctionContaining(ins.getAddress())
+        if shape.base is None:
+            load = ins.getAddress().getNewAddress(shape.load)
+            base = _propagated_base(program, func, load, shape.base_reg, prop_cache)
+            if base is not None:
+                shape = jt_with_base(shape, base)
+        found.append((ins, func, shape))
+    return found
+
+
+def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
+    """recover_jump_tables' work, inside the caller's transaction."""
+    from ghidra.program.model.address import AddressSet  # noqa: PLC0415
+
+    from re_mcp_ghidra.parallel_decompile import decompile_many  # noqa: PLC0415
+
+    fm = program.getFunctionManager()
+    stats = {"scanned": 0, "not_tables": 0, "complete": 0}
+    rows: list[dict] = []
+    handled: set[int] = set()
+    touched: set[int] = set()
+    failed_before: set[int] = set()
+    prop_cache: dict = {}
+    disassembled = 0
+    rounds = 0
+
+    def view():
+        if scope_func is not None:
+            return scope_func.getBody()
+        if rounds == 1:
+            return program.getMemory().getExecuteSet()
+        out = AddressSet()
+        for entry in touched:
+            func = fm.getFunctionAt(_addr(program, entry))
+            if func is not None:
+                out.add(func.getBody())
+        return out
+
+    while rounds < _MAX_ROUNDS:
+        rounds += 1
+        work = []
+        for ins, func, shape in _scan(program, view(), handled, stats, prop_cache):
+            if shape.base is None:
+                rows.append(_row(ins, func, shape, rounds, reason="table base is not a constant"))
+                continue
+            targets, bad, why = _read_table(program, ins, func, shape)
+            if not targets:
+                rows.append(_row(ins, func, shape, rounds, reason=f"entry {bad}: {why}"))
+                continue
+            if func is None:
+                rows.append(
+                    _row(
+                        ins,
+                        func,
+                        shape,
+                        rounds,
+                        entries=len(targets),
+                        reason="not in a function: create_function first",
+                    )
+                )
+                continue
+            known = _computed_refs(ins)
+            have = [int(a.getOffset()) for a in known]
+            want = [int(a.getOffset()) for a in targets]
+            if sorted(set(have)) == sorted(set(want)) and len(have) == len(set(want)):
+                stats["complete"] += 1
+                continue
+            dropped = _dropped(program, ins, func, known, targets)
+            if dropped and shape.rule not in EXACT_RULES:
+                rows.append(
+                    _row(
+                        ins,
+                        func,
+                        shape,
+                        rounds,
+                        entries=len(targets),
+                        reason=f"would drop {format_address(dropped[0].getOffset())}, a target "
+                        "it already has",
+                    )
+                )
+                continue
+            work.append((ins, func, shape, targets))
+        if not work:
+            break
+
+        decompiled: dict[int, dict[int, int] | None] = {}
+        if override == "auto" or verify:
+            funcs = {int(f.getEntryPoint().getOffset()): f for _, f, _, _ in work}
+            for entry, res in decompile_many(
+                list(funcs.values()), _DECOMPILE_TIMEOUT_S, _decompiled_tables
+            ).items():
+                decompiled[entry] = res.text
+                if res.text is None:
+                    failed_before.add(entry)
+
+        for ins, _, shape, table_targets in work:
+            cancel.check()
+            targets = table_targets
+            # An earlier table's body fixup can move this jump to another function.
+            func = fm.getFunctionContaining(ins.getAddress())
+            if func is None:
+                rows.append(
+                    _row(
+                        ins,
+                        func,
+                        shape,
+                        rounds,
+                        entries=len(table_targets),
+                        reason="no longer in a function after an earlier fixup",
+                    )
+                )
+                continue
+            entry = int(func.getEntryPoint().getOffset())
+            jump = int(ins.getAddress().getOffset())
+            made, lost = _disassemble_targets(program, targets)
+            disassembled += len(made)
+            if lost is not None:
+                if shape.rule in EXACT_RULES or lost == 0:
+                    rows.append(
+                        _row(
+                            ins,
+                            func,
+                            shape,
+                            rounds,
+                            entries=len(targets),
+                            disassembled=len(made),
+                            reason=f"entry {lost}: {format_address(targets[lost].getOffset())} "
+                            "is not an instruction start after disassembly",
+                        )
+                    )
+                    continue
+                where = format_address(targets[lost].getOffset())
+                cut = f"cut at entry {lost}: {where} is not an instruction start"
+                targets = targets[:lost]
+                dropped = _dropped(program, ins, func, _computed_refs(ins), targets)
+                if dropped:
+                    rows.append(
+                        _row(
+                            ins,
+                            func,
+                            shape,
+                            rounds,
+                            entries=len(targets),
+                            disassembled=len(made),
+                            reason=f"{cut}, which would drop "
+                            f"{format_address(dropped[0].getOffset())}, a target it already has",
+                        )
+                    )
+                    continue
+            else:
+                cut = ""
+            if entry not in decompiled:
+                state = "not_checked"
+            elif decompiled[entry] is None:
+                state = "failed"
+            else:
+                state = "recovered" if jump in decompiled[entry] else "not_recovered"
+            write = override == "always" or (
+                override == "auto" and state in ("failed", "not_recovered")
+            )
+            # A cut table can come out as what the jump already has (a second run).
+            have = sorted({int(a.getOffset()) for a in _computed_refs(ins)})
+            if have == sorted({int(t.getOffset()) for t in targets}) and (
+                not write
+                or [
+                    int(a.getOffset())
+                    for a in _override_cases(program, func, ins.getAddress()) or []
+                ]
+                == [int(t.getOffset()) for t in targets]
+            ):
+                stats["complete"] += 1
+                continue
+            row = _row(ins, func, shape, rounds, entries=len(targets), decompiler=state, reason=cut)
+            _replace_targets(program, func, ins, targets, override=write)
+            touched.add(entry)
+            row.update(
+                disassembled=len({int(t.getOffset()) for t in targets} & made),
+                override=write,
+                status="applied",
+            )
+            if covered is not None:
+                row["executed"] = len({int(t.getOffset()) for t in targets if covered.contains(t)})
+            rows.append(row)
+
+    out = {
+        **stats,
+        "applied": sum(1 for r in rows if r["status"] == "applied"),
+        "skipped": sum(1 for r in rows if r["status"] == "skipped"),
+        "overrides": sum(1 for r in rows if r["override"]),
+        "disassembled": disassembled,
+        "rounds": max((r["round"] for r in rows), default=0),
+        "rows": sorted(rows, key=lambda r: int(r["address"], 16)),
+    }
+    if override == "auto" or verify:
+        out["failed_before"] = sorted(failed_before)
+    if verify and failed_before:
+        funcs = [fm.getFunctionAt(_addr(program, e)) for e in sorted(failed_before)]
+        after = decompile_many(
+            [f for f in funcs if f is not None], _DECOMPILE_TIMEOUT_S, _decompiled_tables
+        )
+        out["decompiles_now"] = sorted(e for e, r in after.items() if r.text is not None)
+        out["still_failing"] = sorted(e for e, r in after.items() if r.text is None)
+    elif verify:
+        out["decompiles_now"] = []
+        out["still_failing"] = []
+    if covered is not None:
+        if scope_func is not None:
+            body = scope_func.getBody()
+            area = AddressSet(body.getMinAddress(), body.getMaxAddress())
+        else:
+            area = program.getMemory().getExecuteSet()
+        out["unreached"] = _executed_unreached(program, covered, area)
+    return out
 
 
 def register(mcp: FastMCP) -> None:
@@ -242,13 +986,10 @@ def register(mcp: FastMCP) -> None:
         function's body over the targets. Returns {address, function, targets,
         removed, override}; decompile_function then shows the switch.
         """
-        from ghidra.app.cmd.function import CreateFunctionCmd  # noqa: PLC0415
-        from ghidra.program.model.symbol import RefType, SourceType  # noqa: PLC0415
-        from java.util import ArrayList  # noqa: PLC0415
+        from ghidra.program.model.symbol import RefType  # noqa: PLC0415
 
         program = session.program
         listing = program.getListing()
-        refs = program.getReferenceManager()
         addr = resolve_address(address)
         where = format_address(addr.getOffset())
         insn = listing.getInstructionAt(addr)
@@ -262,7 +1003,7 @@ def register(mcp: FastMCP) -> None:
             raise GhidraError(
                 f"{where} is not in a function: create_function first.", error_type="NotFound"
             )
-        dests = ArrayList()
+        dests = []
         for target in targets:
             dest = resolve_address(target)
             if listing.getInstructionAt(dest) is None:
@@ -271,23 +1012,11 @@ def register(mcp: FastMCP) -> None:
                     "disassemble_at it first.",
                     error_type="InvalidArguments",
                 )
-            dests.add(dest)
+            dests.append(dest)
 
         tx_id = program.startTransaction("Set switch override")
         try:
-            old = [
-                r for r in insn.getReferencesFrom() if r.getReferenceType() == RefType.COMPUTED_JUMP
-            ]
-            for ref in old:
-                refs.delete(ref)
-            _clear_override(program, func, addr)
-            if targets:
-                for dest in dests:
-                    insn.addOperandReference(
-                        0, dest, RefType.COMPUTED_JUMP, SourceType.USER_DEFINED
-                    )
-                _new_override(func, addr, dests).writeOverride(func)
-                CreateFunctionCmd.fixupFunctionBody(program, func, job_monitor())
+            removed = _replace_targets(program, func, insn, dests, override=True)
             program.endTransaction(tx_id, True)
         except GhidraError:
             program.endTransaction(tx_id, False)
@@ -309,6 +1038,112 @@ def register(mcp: FastMCP) -> None:
             address=where,
             function=str(func.getName()),
             targets=[format_address(a.getOffset()) for a in cases],
-            removed=len(old),
+            removed=removed,
             override=_override_cases(program, func, addr) is not None,
+        )
+
+    @mcp.tool(annotations=ANNO_MUTATE, tags={"analysis"})
+    @session.require_open
+    def recover_jump_tables(
+        function: Annotated[
+            str,
+            Field(
+                description="Only the computed jumps in this function (address or name); "
+                'empty scans the whole program. Example: "FUN_00335e80"'
+            ),
+        ] = "",
+        override: Annotated[
+            Literal["auto", "always", "never"],
+            Field(
+                description="When to write a decompiler override: auto decompiles each "
+                "affected function and overrides the jumps it does not recover (all of a "
+                "function that fails); always; never (references and code only). "
+                'Example: "auto"'
+            ),
+        ] = "auto",
+        label: Annotated[
+            str,
+            Field(
+                description="Coverage label (import_coverage): counts each table's "
+                'executed targets, lists executed blocks still unreached. Example: "run-a"'
+            ),
+        ] = "",
+        verify: Annotated[
+            bool,
+            Field(
+                description="Decompile the functions that failed before again afterwards "
+                "and report which decompile now (slow on large programs). Example: true"
+            ),
+        ] = False,
+        limit: Annotated[
+            int,
+            Field(description="Most items to return; the counts cover all. Example: 100", ge=1),
+        ] = 100,
+    ) -> RecoverJumpTablesResult:
+        """Recover x86-64 relative jump tables Ghidra missed or left short.
+
+        Use when decompile_function fails or shows "Could not recover jumptable",
+        or coverage shows undisassembled bytes after a jmp through a register:
+        PIC switches (LEA; MOVSXD [t+i*4]; ADD; JMP), common in Rust, whose enum
+        switches have no bounds check. Length from a bounds check, Rust's niche
+        fold, an AND mask, else the next referenced address; each entry must be
+        code near the jump. Disassembles the targets, makes them the jump's
+        references, overrides where the decompiler needs it, grows the function,
+        rescans new code; one undo step. Not x86-64: supported=false. Preview
+        with batch dry_run. Returns counts and one item per table (length_rule,
+        entries, status, reason).
+        """
+        program = session.program
+        if not _x86_64(program):
+            return RecoverJumpTablesResult(
+                supported=False,
+                note="Only x86-64 relative jump tables are recognised; this program is "
+                f"{program.getLanguage().getLanguageID()}.",
+                scanned=0,
+                not_tables=0,
+                complete=0,
+                applied=0,
+                skipped=0,
+                overrides=0,
+                disassembled=0,
+                rounds=0,
+                items=[],
+                total=0,
+                has_more=False,
+            )
+        covered = None
+        if label:
+            pmap = program.getAddressSetPropertyMap(_COVERAGE_MAP_PREFIX + label)
+            if pmap is None:
+                raise GhidraError(
+                    f"No coverage label {label!r}: list_coverage_labels lists them.",
+                    error_type="NotFound",
+                )
+            covered = pmap.getAddressSet()
+        scope = resolve_function(function) if function else None
+
+        tx = program.startTransaction("Recover jump tables")
+        ok = False
+        try:
+            out = _recover(program, scope, override, covered, verify)
+            ok = True
+        finally:
+            program.endTransaction(tx, ok)
+
+        rows = out.pop("rows")
+        unreached = out.pop("unreached", None)
+        hexes = {
+            k: [format_address(e) for e in out.pop(k)]
+            for k in ("failed_before", "decompiles_now", "still_failing")
+            if k in out
+        }
+        return RecoverJumpTablesResult(
+            supported=True,
+            **out,
+            **hexes,
+            items=[JumpTableRow(**r) for r in rows[:limit]],
+            total=len(rows),
+            has_more=len(rows) > limit,
+            executed_unreached=None if unreached is None else unreached[:_SAMPLE],
+            executed_unreached_count=None if unreached is None else len(unreached),
         )

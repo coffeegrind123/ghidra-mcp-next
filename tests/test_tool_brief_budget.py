@@ -47,7 +47,9 @@ TOOLS_DIR = (
 # alongside a deliberate review of the catalog size.
 # Raised 16000 -> 16500 (2026-12-13) for the four trap-only / outlined-fragment tools
 # (catalog 241 -> 245 tools, about 16.1k chars).
-FIRST_LINE_TOTAL_BUDGET = 16500
+# Raised 16500 -> 16700 (2026-12-19): the coverage tools and recover_jump_tables
+# brought the catalog to 247 tools and 16.5k chars.
+FIRST_LINE_TOTAL_BUDGET = 16700
 
 
 def _iter_tool_docstrings() -> list[tuple[str, str, str]]:
