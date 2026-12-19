@@ -16,7 +16,7 @@ LOCAL int sink4(int a, int b, int c, int d) {
     return sink_value;
 }
 
-// Trap-only: every path ends in __builtin_trap (brk #0x3e8 on AArch64, ud2 on x86).
+// Trap-only: every path ends in __builtin_trap (brk #0x1 on AArch64, ud2 on x86).
 LOCAL void die_plain(void) {
     crash_message = "plain";
     __builtin_trap();
