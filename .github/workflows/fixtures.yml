@@ -265,6 +265,42 @@ jobs:
           name: frags-fixture
           path: tests/live/fixtures/frags/*.so
 
+  jumptab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build the jump-table fixture (x86-64 PIE, relative tables)
+        working-directory: tests/live/fixtures/jumptab
+        run: |
+          set -eux
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          OBJDUMP=$(command -v llvm-objdump || ls /usr/lib/llvm-*/bin/llvm-objdump | sort -V | tail -1)
+          "$CC" --version | head -1
+          "$CC" -O2 -fPIE -pie -fno-stack-protector -Wl,--build-id=none -o jumptab jumptab.c
+          for fn in unbounded folded mixed masked; do
+            "$OBJDUMP" -d --no-show-raw-insn --disassemble-symbols="$fn" jumptab
+          done
+          ./jumptab 3 c 5
+          sha256sum jumptab
+      - name: Record a drcov log with DynamoRIO
+        working-directory: tests/live/fixtures/jumptab
+        run: |
+          set -eux
+          DR="$RUNNER_TEMP/dynamorio"
+          mkdir -p "$DR"
+          curl -sSL "https://github.com/DynamoRIO/dynamorio/releases/download/release_11.3.0-1/DynamoRIO-Linux-11.3.0.tar.gz" \
+            | tar -xz -C "$DR" --strip-components=1
+          d=$(mktemp -d)
+          "$DR/bin64/drrun" -t drcov -logdir "$d" -- ./jumptab 3 c 5
+          mv "$d"/drcov.*.log drcov_jumptab.log
+          sha256sum jumptab drcov_jumptab.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jumptab-fixture
+          path: |
+            tests/live/fixtures/jumptab/jumptab
+            tests/live/fixtures/jumptab/drcov_jumptab.log
+
   cov:
     runs-on: ubuntu-latest
     steps:
