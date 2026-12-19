@@ -9,9 +9,16 @@ usage: frida_cov.py <frida-drcov.py> <out.log> <argv...>
 Lighthouse's frida-drcov.py only attaches to a running process, and the fixture
 exits in milliseconds. So this spawns the program suspended, loads Lighthouse's
 Stalker script unchanged (module map, block encoding) and writes the log with
-its own header and block writer. One addition: a hook on exit() that flushes
-Stalker and holds the process until the last blocks have reached Python, since
-Stalker drains its queue on a timer and a short run would end first.
+its own header and block writer. Two changes in when it runs, not in what:
+
+- Its thread loop runs from a hook on main(), not at load: in a process spawned
+  suspended, Process.enumerateThreads() is empty (measured with Frida 16.1.11), so
+  nothing would be followed. A hook on __libc_start_main never fired (it had
+  already run where spawn stops), and one on printf starts after the fixture's
+  path_a. main is found through the symbol table, which the fixture keeps.
+- A hook on exit() flushes Stalker and holds the process until the last blocks
+  have reached Python, since Stalker drains its queue on a timer and a short run
+  would end first.
 """
 
 import importlib.util
@@ -21,6 +28,13 @@ import threading
 
 import frida
 
+# Lighthouse's script: setup, then the thread loop that starts following.
+THREAD_LOOP = "Process.enumerateThreads({"
+START_HOOK = """
+Interceptor.attach(DebugSymbol.getFunctionByName('main'), {
+    onEnter: function () { stalk_threads(); }
+});
+"""
 EXIT_HOOK = """
 Interceptor.attach(Module.getExportByName(null, 'exit'), {
     onEnter: function () {
@@ -45,7 +59,12 @@ def main(tracer: str, out: str, argv: list[str]) -> None:
     session = device.attach(pid)
     gone = threading.Event()
     session.on("detached", lambda *_: gone.set())
-    script = session.create_script(lh.js % (json.dumps(["all"]), json.dumps(["all"])) + EXIT_HOOK)
+    js = lh.js % (json.dumps(["all"]), json.dumps(["all"]))
+    if js.count(THREAD_LOOP) != 1:
+        sys.exit(f"{tracer}: expected one {THREAD_LOOP!r}; the script changed")
+    setup, loop = js.split(THREAD_LOOP)
+    js = f"{setup}function stalk_threads() {{\n{THREAD_LOOP}{loop}\n}}\n{START_HOOK}{EXIT_HOOK}"
+    script = session.create_script(js)
 
     def on_message(msg, data):
         if msg.get("type") != "send":
