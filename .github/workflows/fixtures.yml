@@ -315,6 +315,21 @@ jobs:
           CMD=(/usr/bin/ls -la /usr/bin); run "$RUNNER_TEMP/measure/drcov_ls.log"
           cp /usr/bin/ls "$(readlink -f /lib/x86_64-linux-gnu/libc.so.6)" "$RUNNER_TEMP/measure/"
           ls -la "$RUNNER_TEMP/measure"
+      - name: Record a Frida-flavor log with Lighthouse's tracer
+        working-directory: tests/live/fixtures/cov
+        run: |
+          set -eux
+          # frida-drcov.py uses enumerateModulesSync and enumerateThreads({onMatch}),
+          # both gone in Frida 17.
+          python3 -m venv "$RUNNER_TEMP/fv"
+          "$RUNNER_TEMP/fv/bin/pip" install -q 'frida==16.7.19'
+          LH=bba8d912534096827b568417e67afa989f4ea158
+          curl -sSLo "$RUNNER_TEMP/frida-drcov.py" \
+            "https://raw.githubusercontent.com/gaasedelen/lighthouse/$LH/coverage/frida/frida-drcov.py"
+          sha256sum "$RUNNER_TEMP/frida-drcov.py"
+          "$RUNNER_TEMP/fv/bin/python" frida_cov.py "$RUNNER_TEMP/frida-drcov.py" frida_pie_a.log ./cov_pie a
+          sed -n '1,/^BB Table/p' frida_pie_a.log
+          sha256sum cov_pie frida_pie_a.log
       - uses: actions/upload-artifact@v4
         with:
           name: cov-fixture
@@ -323,6 +338,7 @@ jobs:
             tests/live/fixtures/cov/cov_nopie
             tests/live/fixtures/cov/libcovlib.so
             tests/live/fixtures/cov/drcov_*.log
+            tests/live/fixtures/cov/frida_*.log
       - uses: actions/upload-artifact@v4
         with:
           name: cov-measure
