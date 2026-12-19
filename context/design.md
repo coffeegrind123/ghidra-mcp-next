@@ -1047,6 +1047,55 @@ member, a slice of a fat .so inside a zip.
   with the container's type and list_container_files in the error.
 - Size is -1 where the container records none (dyld cache members).
 
+## Trap-only functions and outlined fragments (find/mark_trap_functions, find_outlined_functions, inline_outlined_functions)
+
+Measured on 12.2 (2026-12-13) on the macOS 12.6 DriverKit dyld caches (arm64e,
+13,564 functions; x86_64, 15,714) and `tests/live/fixtures/frags`; numbers and the
+work-folder scripts in repo-survey.md's status of that date. Rules in
+`fragment_rules` (pure), walks in `tools/fragments.py`.
+
+- Ghidra lifts AArch64 `brk` and x86 `ud2` as COMPUTED_JUMP with no fallthrough
+  and never marks a function whose paths all end in one noreturn: 37 of 586 such
+  functions were marked in the arm64e cache, 2 of 794 in the x86_64 one (`.cold.N`
+  split paths, assert and crash stubs). Its callers decompile on past the crash
+  path: `uVar1 = die_chain(); return uVar1;` in the fixture. Marking them cut the
+  callers' `in_` / `unaff_` / `extraout_` variables 363 -> 89 (arm64e) and 127 -> 2
+  (x86_64), and their lines by about 40%, over 80 sampled callers each.
+- Fatal traps: `brk` except `#0xf000` (`__builtin_debugtrap` resumes), `udf`,
+  `ud0` / `ud1` / `ud2`. `int3`, `hlt` and ARM `bkpt` do not count. Apple's and
+  clang 22's Linux `__builtin_trap` are `brk #0x1`; pointer-auth failure is
+  `brk #0xc470`-`#0xc473`.
+- The walk follows paths from the entry, not every instruction of the body: a
+  scan of the body counted 62 functions ending in `braa x1, x16` (an authenticated
+  tail call through a register) as trap-only. A computed jump without known
+  targets, a fallthrough out of the body, `ret` and a tail branch to a returning
+  function all end the walk as "returns". Ghidra types `b <function>`
+  CALL_TERMINATOR, so a call is checked before the terminal test.
+- Fixpoint: callers of found functions are walked again with the found ones
+  counted noreturn (47 more in the arm64e cache; die_chain in the fixture).
+- Marking sets the flag only; the callers' listing keeps the fallthrough after the
+  call until analysis runs again. The decompiler honours the flag at once.
+- Outlined fragments (LLVM's machine outliner, `-Oz` / `-moutline`): named
+  `OUTLINED_FUNCTION_N`, or on AArch64 a function that is not exported, is reached
+  only by `bl`, has at most 16 instructions, and reads a temporary (x9-x15) or
+  callee-saved (x19-x28) register before writing it, or writes a callee-saved one,
+  without saving it to the stack first (a store of an unwritten register through sp
+  is a save). x8 is an argument (the indirect result); x16 / x17 (veneers), x18 and
+  x29 (a backtrace reads it) do not count. arm64e cache: 52 flagged, all
+  `OUTLINED_FUNCTION` (precision 1.000, recall 52 / 119: the rest follow the
+  calling convention, crash stubs and argument setup before a tail call). The
+  cache's fragments never save LR; clang 22's do (`str x30, [sp, #-16]!` and a
+  `bl` inside, the fixture's `OUTLINED_FUNCTION_0`), so neither an LR save nor a
+  call excludes a function (dropping both added no function in the cache).
+- Inline marking: 55 fragments over 60 sampled callers, artifacts 109 -> 43. The
+  decompiler inlines a function containing any CALL or BRANCH p-code by its "hard"
+  model at most once per caller (`FlowInfo::inlineSubFunction`), and AArch64 `csel`
+  lifts with a CBRANCH, so later sites in the same caller stay calls ("Could not
+  inline here"). A `bl` into an inlined noreturn body stays a BRANCH op to its
+  address; the C shows it inlined.
+- The find tools keep no cache (lane-eligible); the mark tools re-run detection and
+  report requested addresses it does not flag in not_detected.
+
 ## Documentation ranking (score_documentation ties)
 
 In a stripped binary every function scores the same (45: no name, prototype, plate or

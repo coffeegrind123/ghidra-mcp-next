@@ -45,7 +45,9 @@ TOOLS_DIR = (
 # When it does trip, the failure message lists the worst offenders so the
 # author can decide whether to tighten existing lines or expand the budget
 # alongside a deliberate review of the catalog size.
-FIRST_LINE_TOTAL_BUDGET = 16000
+# Raised 16000 -> 16500 (2026-12-13) for the four trap-only / outlined-fragment tools
+# (catalog 241 -> 245 tools, about 16.1k chars).
+FIRST_LINE_TOTAL_BUDGET = 16500
 
 
 def _iter_tool_docstrings() -> list[tuple[str, str, str]]:

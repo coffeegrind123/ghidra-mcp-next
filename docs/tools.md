@@ -21,7 +21,9 @@ signature and documentation.
 | `find_function_candidates` |  | Find referenced code that is not inside any function (likely missed functions). |
 | `find_image_base` |  | Guess the load address of a raw image from pointers to its own strings. |
 | `find_jni_natives` |  | Find Java native methods registered with RegisterNatives (Android .so, JNI libs). |
+| `find_outlined_functions` |  | Find LLVM outlined code fragments that spoil callers' decompile. |
 | `find_register_value` |  | Compute a register's constant value just before an instruction executes. |
+| `find_trap_functions` |  | Find functions whose every path ends in a crash trap (brk, ud2). |
 | `get_analysis_problems` |  | List analysis problems found by Ghidra (ERROR and WARNING bookmarks). |
 | `get_basic_blocks` |  | Get basic blocks of a function (CFG nodes with successor/predecessor lists). |
 | `get_cfg_edges` |  | Get CFG edges as (source, target) pairs (compact, for graph visualization). |
@@ -30,12 +32,14 @@ signature and documentation.
 | `get_program_options` |  | List the program's option groups, or the options of one group. |
 | `get_register_name` |  | Map a register-space offset and size to the register's name. |
 | `get_switch_info` |  | Get switch/jump table structure at a computed jump instruction. |
+| `inline_outlined_functions` |  | Mark find_outlined_functions' results inline, in one undo step. |
 | `is_call_instruction` |  | Test whether the instruction at an address is a call (its flow type is a call). |
 | `is_return_instruction` |  | Test whether the instruction at an address ends the function (terminal flow). |
 | `list_analyzers` |  | List the program's auto-analysis analyzers with their settings. |
 | `list_switches` |  | Scan every function for computed-jump instructions (switch/jump tables), paginated. |
 | `load_pdb` |  | Load a Windows PDB: apply its types, symbol names and function signatures. |
 | `mark_capabilities` |  | Bookmark every capa match (type Info) so it shows in Ghidra's bookmark view. |
+| `mark_trap_functions` |  | Mark find_trap_functions' results noreturn, in one undo step. |
 | `reanalyze_range` |  | Disassemble from start_address to end_address, then rerun auto-analysis. |
 | `run_auto_analysis` |  | Run Ghidra's auto-analysis again on the open program, and wait. |
 | `score_documentation` |  | Rank functions by how much documentation they still need, worst first. |

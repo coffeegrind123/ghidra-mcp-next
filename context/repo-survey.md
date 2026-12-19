@@ -819,3 +819,52 @@ arm64e) and the DriverKit dyld caches (5-6 MB, 48 dylibs each). Work folder
   outlined code 184 -> 67, and the real callee appears (`__os_assert_log(0)` where
   the call was `<redacted>()`). Named ones need only a skill line; a detector for
   stripped binaries needs these 119 as truth for its precision.
+
+Status 2026-12-13 (later, 12.2), outlined functions measured to the end, and a larger
+gap found beside them. Work folder `fat/tools/outfeat.py` (per-function features),
+`outdet.py` / `outscore.py` (offline scoring), `outeval.py` (callers decompiled before
+and after inline marking), `outstay.py` (calls that survive), `outbrk.py` (trap-only
+functions). Truth: the 119 `OUTLINED_FUNCTION` labels and 1,046 `.cold.N` labels the
+`.symbols` file gives in the arm64e DriverKit cache (13,564 functions).
+- Detector for stripped binaries: a function that is not exported, has no PAC
+  prologue, saves no LR, calls nothing, is reached only by `bl`, is at most 16
+  instructions, and reads a non-argument register before writing it (a store of an
+  unwritten register to `[sp]` is a save, not a read) or writes a callee-saved one
+  without saving it. Flags 55, all outlined: precision 1.000, recall 55 / 119. The
+  64 it misses are ABI-clean (crash stubs ending in `brk`, argument setup then a tail
+  branch): no register signal separates them from ordinary functions, and they cost
+  the caller less. First cut, before the save rule, flagged 411 at precision 0.243
+  against outlined alone: 297 `.cold.N` and 14 named abort helpers, all saving
+  x20 / x21 with `stp` before writing them.
+- Inline marking, 60 callers sampled per set: the 55 non-ABI outlined, artifacts
+  109 -> 43, calls into the set 163 -> 66; the 64 ABI-clean, 62 -> 32.
+- Why calls stay after inlining (61 of 166 in the first measurement): 43 are not
+  calls: a `bl` into an inlined noreturn body stays a BRANCH op to its address, and
+  the C shows the body inlined. The other 18 are the decompiler's rule
+  (`FlowInfo::inlineSubFunction`, flow.cc): a function with any CALL or BRANCH
+  p-code is inlined by the "hard" model, at most once per caller; later sites print
+  `Could not inline here`. AArch64 `csel` lifts with a CBRANCH (AARCH64base.sinc),
+  so even straight-line `csel` fragments are hard. Custom storage per fragment
+  (inputs x19..., outputs) would cover every site; not measured.
+- Trap-only functions (every exit is `brk` / `ud2`, or a jump to a noreturn
+  function): Ghidra lifts `brk` and `ud2` as COMPUTED_JUMP with no fallthrough and
+  never marks such functions noreturn. arm64e cache: 595 (436 `.cold`, 112 named,
+  47 outlined), 34 marked. x86_64 cache (analysed here, 15,714 functions): 791 (735
+  `.cold`, 56 named), 1 marked. Marking them noreturn, 80 callers sampled:
+  arm64e artifacts 385 -> 79, lines 7,924 -> 5,198; x86_64 artifacts 247 -> 14,
+  lines 12,048 -> 6,181. The callers stop decompiling past the crash path. `brk`
+  immediates in the arm64e cache: #0xc470-#0xc473 (pointer-auth failure, 1,937),
+  #0x1 (853), #0x29a (2); none of `__builtin_debugtrap`'s resumable #0xf000. A tool
+  must not count `int3` or `brk #0xf000` as fatal.
+- Correction from the tool's own walk (paths from the entry, `fragments.py`): the
+  first scan above counted 62 functions that end in `braa xN, x16` (an authenticated
+  tail call through a register) as trap-only; they return. With them out, plus
+  functions whose paths end in found ones (fixpoint, 47) and tail branches Ghidra
+  types CALL_TERMINATOR: arm64e 549 found, 37 already noreturn; callers' artifacts
+  363 -> 89, lines 11,789 -> 7,317 (80 sampled). x86_64 792 found, 2 already;
+  127 -> 2, lines 9,847 -> 5,491. Fragment detector in the tool: 52 flagged, all
+  `OUTLINED_FUNCTION` (x8 counts as an argument register, the indirect result; x16 /
+  x17 / x29 do not count, so 3 of the script's 55 drop).
+- Verdict: outlined fragments MAYBE -> PORTED as `find_outlined_functions` /
+  `inline_outlined_functions`; trap-only functions PORTED as `find_trap_functions` /
+  `mark_trap_functions` (design.md "Trap-only functions and outlined fragments").
