@@ -49,6 +49,8 @@ from re_mcp_ghidra.session import session
 _MAP_PREFIX = "coverage:"
 _OPTIONS = "Coverage"
 _COLOR_PROPERTY = "Color"
+# One Info bookmark per function a label hit, in category "coverage:<label>".
+_BOOKMARK_TYPE = "Info"
 # Address lists in results stop here; the counts beside them are exact.
 _SAMPLE = 50
 # ELF lazy-binding stubs: Ghidra's PLT thunk covers only the first jmp, so the
@@ -84,6 +86,9 @@ class ImportCoverageResult(BaseModel):
     functions_hit: int = Field(description="Functions with at least one covered instruction.")
     instructions_hit: int = Field(description="Covered instructions in this label after import.")
     colored: int = Field(description="Code units colored by this call.")
+    bookmarked: int = Field(
+        default=0, description="Functions bookmarked (category coverage:<label>) by this call."
+    )
     other_modules: list[str] = Field(
         description="Module names in the log with blocks, for module= (first 50)."
     )
@@ -135,6 +140,7 @@ class CoverageLabel(BaseModel):
 class ClearCoverageResult(BaseModel):
     cleared: list[str] = Field(description="Labels removed.")
     uncolored: int = Field(description="Code units whose color was removed.")
+    unbookmarked: int = Field(default=0, description="Coverage bookmarks removed.")
 
 
 def _labels(program) -> dict[str, dict]:
@@ -199,6 +205,41 @@ def _function_row(program, model, func, covered) -> FunctionCoverage:
     )
 
 
+def _bookmark_count(bm, category: str) -> int:
+    n = 0
+    it = bm.getBookmarksIterator(_BOOKMARK_TYPE)
+    while it.hasNext():
+        if str(it.next().getCategory()) == category:
+            n += 1
+    return n
+
+
+def _rebookmark(program, name: str, covered) -> int:
+    """Replace label *name*'s bookmarks: one per function *covered* touches."""
+    from ghidra.program.model.block import BasicBlockModel  # noqa: PLC0415
+
+    bm = program.getBookmarkManager()
+    category = _MAP_PREFIX + name
+    bm.removeBookmarks(_BOOKMARK_TYPE, category, job_monitor())
+    model = BasicBlockModel(program)
+    n = 0
+    # Every function, not getFunctions(covered): that matches entry points only.
+    for func in program.getFunctionManager().getFunctions(True):
+        cancel.check()
+        if func.isThunk() or not covered.intersects(func.getBody()):
+            continue
+        row = _function_row(program, model, func, covered)
+        bm.setBookmark(
+            func.getEntryPoint(),
+            _BOOKMARK_TYPE,
+            category,
+            f"{name}: {row.blocks_hit}/{row.blocks} blocks, "
+            f"{row.instructions_hit}/{row.instructions} instructions",
+        )
+        n += 1
+    return n
+
+
 def register(mcp: FastMCP) -> None:
     @mcp.tool(annotations=ANNO_MUTATE, tags={"analysis", "coverage"})
     @session.require_open
@@ -238,6 +279,14 @@ def register(mcp: FastMCP) -> None:
                 "colors nothing. Example: '#A0E0A0'"
             ),
         ] = "",
+        bookmarks: Annotated[
+            bool,
+            Field(
+                description="Also bookmark each function the label hit (type Info, category "
+                "coverage:<label>, its block and instruction counts), replacing the label's "
+                "earlier bookmarks; list_bookmarks reads them. Example: true"
+            ),
+        ] = False,
     ) -> ImportCoverageResult:
         """Import a drcov block-coverage log into the program, in one undo step.
 
@@ -247,8 +296,8 @@ def register(mcp: FastMCP) -> None:
         blocks Ghidra has no instruction or function for. list_coverage and
         get_coverage read it; clear_coverage removes it. Returns {label, module,
         blocks, mapped, unmapped, inside_instruction, not_disassembled,
-        outside_functions, functions_hit, instructions_hit, colored, other_modules,
-        warning}.
+        outside_functions, functions_hit, instructions_hit, colored, bookmarked,
+        other_modules, warning}.
         """
         program = session.program
         try:
@@ -340,7 +389,7 @@ def register(mcp: FastMCP) -> None:
             )
 
         name = label or os.path.basename(path)
-        colored = 0
+        colored = bookmarked = 0
         tx = program.startTransaction(f"Import coverage: {name}")
         ok = False
         try:
@@ -361,6 +410,8 @@ def register(mcp: FastMCP) -> None:
                     cu.next().setProperty(_COLOR_PROPERTY, rgb)
                     colored += 1
             total = pmap.getAddressSet()
+            if bookmarks:
+                bookmarked = _rebookmark(program, name, total)
             ok = True
         except Exception as e:
             raise GhidraError(f"Import coverage failed: {e}", error_type="UpdateFailed") from e
@@ -392,6 +443,7 @@ def register(mcp: FastMCP) -> None:
             functions_hit=len(hit_funcs),
             instructions_hit=insns,
             colored=colored,
+            bookmarked=bookmarked,
             other_modules=[n for n in with_blocks if n != segs[0].name][:_SAMPLE],
             warning=warning,
         )
@@ -569,12 +621,14 @@ def register(mcp: FastMCP) -> None:
     ) -> ClearCoverageResult:
         """Remove imported coverage (one label or all), in one undo step.
 
-        Returns {cleared, uncolored}.
+        The labels' bookmarks (import_coverage bookmarks=true) go with them.
+        Returns {cleared, uncolored, unbookmarked}.
         """
         program = session.program
         covered, chosen = _covered(program, label)
         listing = program.getListing()
-        uncolored = 0
+        bm = program.getBookmarkManager()
+        uncolored = unbookmarked = 0
         tx = program.startTransaction("Clear coverage")
         ok = False
         try:
@@ -582,6 +636,8 @@ def register(mcp: FastMCP) -> None:
             for name in chosen:
                 program.deleteAddressSetPropertyMap(_MAP_PREFIX + name)
                 opts.removeOption(name)
+                unbookmarked += _bookmark_count(bm, _MAP_PREFIX + name)
+                bm.removeBookmarks(_BOOKMARK_TYPE, _MAP_PREFIX + name, job_monitor())
             if uncolor:
                 cu = listing.getCodeUnits(covered, True)
                 while cu.hasNext():
@@ -594,4 +650,4 @@ def register(mcp: FastMCP) -> None:
             raise GhidraError(f"Clear coverage failed: {e}", error_type="UpdateFailed") from e
         finally:
             program.endTransaction(tx, ok)
-        return ClearCoverageResult(cleared=chosen, uncolored=uncolored)
+        return ClearCoverageResult(cleared=chosen, uncolored=uncolored, unbookmarked=unbookmarked)

@@ -56,7 +56,11 @@ async def _scenario(work: Path) -> dict[str, Any]:
         )
         await rec.tool("clear_coverage", label="wrong")
         out["a"] = await rec.tool(
-            "import_coverage", path=log["drcov_pie_a.log"], label="a", color="#A0E0A0"
+            "import_coverage",
+            path=log["drcov_pie_a.log"],
+            label="a",
+            color="#A0E0A0",
+            bookmarks=True,
         )
         out["text"] = await rec.tool(
             "import_coverage", path=log["drcov_pie_a_text.log"], label="text"
@@ -69,12 +73,14 @@ async def _scenario(work: Path) -> dict[str, Any]:
         out["main_a"] = await rec.tool("get_coverage", address="main", label="a")
         out["color"] = await rec.tool("get_color", address="path_a")
         out["labels"] = await rec.tool("list_coverage_labels")
+        out["marks_a"] = await rec.tool("list_bookmarks", category="coverage:a")
         out["no_module"] = await rec.tool(
             "import_coverage", path=log["drcov_pie_a.log"], module="nosuch.so"
         )
         out["not_drcov"] = await rec.tool("import_coverage", path=str(work / "cov_pie"))
         out["clear"] = await rec.tool("clear_coverage", label="a", uncolor=True)
         out["color_after"] = await rec.tool("get_color", address="path_a")
+        out["marks_after"] = await rec.tool("list_bookmarks", category="coverage:a")
         await rec("close_database", database=rec.database)
         await _open(rec, work / "cov_pie")
         out["labels_reopened"] = await rec.tool("list_coverage_labels")
@@ -166,6 +172,26 @@ def test_color_set_and_removed(run):
     cleared = _ok(run["clear"])
     assert cleared["cleared"] == ["a"] and cleared["uncolored"] > 0, cleared
     assert _ok(run["color_after"])["has_color"] is False, run["color_after"]
+
+
+def test_bookmarks_set_and_removed(run):
+    a = _ok(run["a"])
+    marks = _ok(run["marks_a"])["items"]
+    hit = _ok(run["hit_a"])["items"]
+    by_addr = {m["address"]: m for m in marks}
+    assert len(marks) == a["bookmarked"] and set(by_addr) == {f["address"] for f in hit}, (
+        a,
+        marks,
+    )
+    for f in hit:
+        mark = by_addr[f["address"]]
+        assert mark["type"] == "Info", mark
+        assert mark["description"] == (
+            f"a: {f['blocks_hit']}/{f['blocks']} blocks, "
+            f"{f['instructions_hit']}/{f['instructions']} instructions"
+        ), (mark, f)
+    assert _ok(run["clear"])["unbookmarked"] == len(marks)
+    assert _ok(run["marks_after"])["items"] == [], run["marks_after"]
 
 
 def test_labels_persist_across_reopen(run):

@@ -1130,6 +1130,13 @@ non-PIE x86-64 executable and their shared library, `drrun -t drcov`, one log wi
   survived close and reopen), so the read tools keep no session state and may run on
   the read lane. Import and clear are each one undo step; importing into a label
   unions. `color` writes the code units' "Color" property, as set_color does.
+  `bookmarks=true` puts one Info bookmark at each function the label hit (thunks
+  skipped, as list_coverage does), category `coverage:<label>`, text
+  `<label>: <blocks hit>/<blocks> blocks, <insns hit>/<insns> instructions` of the
+  label's total after the import; a later import into the label replaces them, and
+  clear_coverage removes the category with the label. Every function is checked:
+  `getFunctions(set)` matches entry points only, so a function the run entered past
+  its entry would be missed.
 - Real-size run (12.2, 1.5 GB heap; work folder `ghidra-mcp-next-work/2026-12-19/cov/`,
   `measure.py`): one drcov log of `ls -la /usr/bin` on the runner (Rust coreutils
   `ls`, 11.8 MB, 23,574 functions; its glibc 2.39 `libc.so.6`, 3,750). libc: 2,071 / 2,071
