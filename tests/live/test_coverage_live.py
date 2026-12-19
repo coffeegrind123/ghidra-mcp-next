@@ -24,7 +24,15 @@ from tests.live.test_ghidra_live import GHIDRA, Recorder, pytestmark  # noqa: F4
 
 FIXTURES = Path(__file__).with_name("fixtures") / "cov"
 BINARIES = ("cov_pie", "cov_nopie", "libcovlib.so")
-LOGS = ("drcov_pie_a.log", "drcov_pie_b.log", "drcov_nopie_a.log", "drcov_pie_a_text.log")
+LOGS = (
+    "drcov_pie_a.log",
+    "drcov_pie_b.log",
+    "drcov_nopie_a.log",
+    "drcov_pie_a_text.log",
+    # Lighthouse's frida-drcov.py (fixtures.yml, frida_cov.py): file version 2, one
+    # module row per module at its load address.
+    "frida_pie_a.log",
+)
 
 
 async def _open(rec: Recorder, path: Path) -> None:
@@ -84,6 +92,8 @@ async def _scenario(work: Path) -> dict[str, Any]:
         await rec("close_database", database=rec.database)
         await _open(rec, work / "cov_pie")
         out["labels_reopened"] = await rec.tool("list_coverage_labels")
+        out["frida"] = await rec.tool("import_coverage", path=log["frida_pie_a.log"], label="frida")
+        out["frida_hit"] = await rec.tool("list_coverage", label="frida")
 
         await _open(rec, work / "cov_nopie")
         out["nopie"] = await rec.tool("import_coverage", path=log["drcov_nopie_a.log"])
@@ -93,6 +103,10 @@ async def _scenario(work: Path) -> dict[str, Any]:
         out["lib"] = await rec.tool("import_coverage", path=log["drcov_pie_b.log"])
         out["lib_hit"] = await rec.tool("list_coverage")
         out["lib_classify"] = await rec.tool("get_coverage", address="lib_classify")
+        out["lib_frida"] = await rec.tool(
+            "import_coverage", path=log["frida_pie_a.log"], label="frida"
+        )
+        out["lib_frida_hit"] = await rec.tool("list_coverage", label="frida")
     return out
 
 
@@ -220,3 +234,14 @@ def test_library_segments(run):
     assert "lib_classify" in hit and "lib_never" not in hit, hit
     detail = _ok(run["lib_classify"])
     assert 0 < detail["blocks_hit"] < len(detail["blocks"]), detail
+
+
+def test_frida_log(run):
+    # Frida's Interceptor runs main's first instructions from a relocated copy, so
+    # main's entry block is not in the log; its later blocks are.
+    assert _clean(run["frida"])["module"].endswith("/cov_pie"), run["frida"]
+    hit = _names(run["frida_hit"])
+    assert {"main", "path_a"} <= hit and not {"path_b", "never_called"} & hit, hit
+    _clean(run["lib_frida"])
+    lib = _names(run["lib_frida_hit"])
+    assert "lib_classify" in lib and "lib_never" not in lib, lib

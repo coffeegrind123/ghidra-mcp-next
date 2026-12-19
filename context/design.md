@@ -1162,6 +1162,17 @@ non-PIE x86-64 executable and their shared library, `drrun -t drcov`, one log wi
   executed blocks were targets of every table (3, 3, 4, 5, 1, 2, 1, 1, 1, 1 entries
   of 9, 9, 5, 95, 4, 7, 4, 4, 4, 4). The next-reference length overshot the one
   bounded table (95 for 86): the bound has to come first.
+- Frida flavor (2026-12-19): a real log from Lighthouse's `frida-drcov.py` (commit
+  bba8d91) on `cov_pie a`, recorded in CI by `tests/live/fixtures/cov/frida_cov.py`:
+  file version 2, one row per module at its load address, 327 blocks; every block of
+  cov_pie and libcovlib.so lands on an instruction start. Three things about the
+  tracer, measured: it needs Frida 16.1 (16.7 serializes a Module without the `id`
+  and `end` the script adds: KeyError; 17 drops the `*Sync` and `{onMatch}` APIs); it
+  only attaches to a running process, and in a process spawned suspended
+  `Process.enumerateThreads()` is empty, so the wrapper runs its thread loop from a
+  hook on `main` (`__libc_start_main` had already run where spawn stops); and the
+  hooked function's entry block is missing, since Interceptor runs its first
+  instructions from a relocated copy.
 - get_coverage's `one_sided`: a covered basic block with a non-call successor inside
   the function that ran and one that never did. On `main` of `cov_pie a`: the three
   conditional jumps of the argument checks, each with its untaken side.
