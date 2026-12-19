@@ -8,8 +8,10 @@
 //   mixed      an unbounded switch and a bounded one (CMP; JA) in one function.
 //   masked     the index is masked to 0..7 (AND 7).
 //
-// Each case calls a different function, so no case becomes a lookup table and
-// the targets are reached only through the table.
+// Each case calls its own function with no arguments: had the cases called one
+// function with different strings, clang 22 would turn every switch into a lookup
+// table of string offsets and one call (fixtures run 50547815403), and LLVM never
+// merges calls to different functions into one indirect call.
 //
 //   jumptab 3 c 5   runs case 3 of unbounded, tag 5 of folded, mixed(3, 'c'), masked(5)
 
@@ -18,21 +20,31 @@
 
 volatile int sink;
 
-__attribute__((noinline)) void put(const char *s) {
-    sink += s[0];
-    puts(s);
-}
+#define CASE(name, n)                                                          \
+    __attribute__((noinline)) void name(void) {                                \
+        sink += (n) * 7 + 1;                                                   \
+        puts(#name);                                                           \
+    }
+
+CASE(u0, 0) CASE(u1, 1) CASE(u2, 2) CASE(u3, 3) CASE(u4, 4) CASE(u5, 5) CASE(u6, 6) CASE(u7, 7)
+CASE(f0, 10) CASE(f1, 11) CASE(f2, 12) CASE(f3, 13) CASE(f4, 14) CASE(f5, 15) CASE(f6, 16)
+CASE(f7, 17) CASE(f8, 18)
+CASE(m0, 20) CASE(m1, 21) CASE(m2, 22) CASE(m3, 23) CASE(m4, 24) CASE(m5, 25)
+CASE(c0, 30) CASE(c1, 31) CASE(c2, 32) CASE(c3, 33) CASE(c4, 34) CASE(c5, 35) CASE(c6, 36)
+CASE(c7, 37) CASE(c8, 38) CASE(c9, 39) CASE(cother, 40)
+CASE(k0, 50) CASE(k1, 51) CASE(k2, 52) CASE(k3, 53) CASE(k4, 54) CASE(k5, 55) CASE(k6, 56)
+CASE(k7, 57)
 
 __attribute__((noinline)) void unbounded(unsigned k) {
     switch (k) {
-    case 0: put("u-zero"); break;
-    case 1: put("u-one"); break;
-    case 2: put("u-two"); break;
-    case 3: put("u-three"); break;
-    case 4: put("u-four"); break;
-    case 5: put("u-five"); break;
-    case 6: put("u-six"); break;
-    case 7: put("u-seven"); break;
+    case 0: u0(); break;
+    case 1: u1(); break;
+    case 2: u2(); break;
+    case 3: u3(); break;
+    case 4: u4(); break;
+    case 5: u5(); break;
+    case 6: u6(); break;
+    case 7: u7(); break;
     default: __builtin_unreachable();
     }
 }
@@ -41,54 +53,54 @@ __attribute__((noinline)) void folded(const unsigned char *tag) {
     unsigned t = *tag;
     unsigned k = t == 9 ? 0 : t;
     switch (k) {
-    case 0: put("f-none"); break;
-    case 1: put("f-a"); break;
-    case 2: put("f-b"); break;
-    case 3: put("f-c"); break;
-    case 4: put("f-d"); break;
-    case 5: put("f-e"); break;
-    case 6: put("f-f"); break;
-    case 7: put("f-g"); break;
-    case 8: put("f-h"); break;
+    case 0: f0(); break;
+    case 1: f1(); break;
+    case 2: f2(); break;
+    case 3: f3(); break;
+    case 4: f4(); break;
+    case 5: f5(); break;
+    case 6: f6(); break;
+    case 7: f7(); break;
+    case 8: f8(); break;
     default: __builtin_unreachable();
     }
 }
 
 __attribute__((noinline)) void mixed(unsigned op, int ch) {
     switch (op) {
-    case 0: put("m-load"); break;
-    case 1: put("m-store"); break;
-    case 2: put("m-add"); break;
-    case 3: put("m-sub"); break;
-    case 4: put("m-jump"); break;
-    case 5: put("m-call"); break;
+    case 0: m0(); break;
+    case 1: m1(); break;
+    case 2: m2(); break;
+    case 3: m3(); break;
+    case 4: m4(); break;
+    case 5: m5(); break;
     default: __builtin_unreachable();
     }
     switch (ch) {
-    case 'a': put("c-a"); break;
-    case 'b': put("c-b"); break;
-    case 'c': put("c-c"); break;
-    case 'd': put("c-d"); break;
-    case 'e': put("c-e"); break;
-    case 'f': put("c-f"); break;
-    case 'g': put("c-g"); break;
-    case 'h': put("c-h"); break;
-    case 'i': put("c-i"); break;
-    case 'j': put("c-j"); break;
-    default: put("c-other"); break;
+    case 'a': c0(); break;
+    case 'b': c1(); break;
+    case 'c': c2(); break;
+    case 'd': c3(); break;
+    case 'e': c4(); break;
+    case 'f': c5(); break;
+    case 'g': c6(); break;
+    case 'h': c7(); break;
+    case 'i': c8(); break;
+    case 'j': c9(); break;
+    default: cother(); break;
     }
 }
 
 __attribute__((noinline)) void masked(unsigned v) {
     switch (v & 7) {
-    case 0: put("k-0"); break;
-    case 1: put("k-1"); break;
-    case 2: put("k-2"); break;
-    case 3: put("k-3"); break;
-    case 4: put("k-4"); break;
-    case 5: put("k-5"); break;
-    case 6: put("k-6"); break;
-    case 7: put("k-7"); break;
+    case 0: k0(); break;
+    case 1: k1(); break;
+    case 2: k2(); break;
+    case 3: k3(); break;
+    case 4: k4(); break;
+    case 5: k5(); break;
+    case 6: k6(); break;
+    case 7: k7(); break;
     }
 }
 

@@ -278,7 +278,9 @@ jobs:
           "$CC" --version | head -1
           "$CC" -O2 -fPIE -pie -fno-stack-protector -Wl,--build-id=none -o jumptab jumptab.c
           for fn in unbounded folded mixed masked; do
-            "$OBJDUMP" -d --no-show-raw-insn --disassemble-symbols="$fn" jumptab
+            "$OBJDUMP" -d --no-show-raw-insn --disassemble-symbols="$fn" jumptab | tee "$RUNNER_TEMP/$fn.s"
+            # A switch lowered to a lookup table has no indirect jump: no fixture.
+            grep -Eq 'jmpq?[[:space:]]+\*%r' "$RUNNER_TEMP/$fn.s"
           done
           ./jumptab 3 c 5
           sha256sum jumptab
