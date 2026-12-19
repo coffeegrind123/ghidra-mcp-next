@@ -1143,8 +1143,25 @@ non-PIE x86-64 executable and their shared library, `drrun -t drcov`, one log wi
   blocks on instruction starts, 261 functions hit, import 0.3 s, list_coverage 0.9 s
   (state=all over 3,647 functions 5.9 s). ls: 7,106 / 7,106, 1,165 hit, import 0.8 s,
   list_coverage 2.3 s (all, 22,600 functions, 18.2 s). 116 executed ls blocks had no
-  instruction in Ghidra; objdump shows real `.text` code there, several right after a
-  `call` (the wrongly-noreturn callee pattern, gotchas.md in the skill).
+  instruction in Ghidra; objdump shows real `.text` code there.
+- The 116 (measured 2026-12-19, same program): not wrongly-noreturn callees, as first
+  guessed. None follows a call. They are 17 runs of undefined bytes in 12 functions,
+  each after a `JMP` or `JMP reg`, with no reference and no stored pointer to them:
+  switch cases Ghidra never reached. Ten computed jumps are LLVM relative tables
+  (`LEA t,[T]; MOVSXD x,[t+i*4]; ADD x,t; JMP x`), most indexed by a Rust enum byte
+  with no bounds check (`CMP AL,9; CMOVNZ` maps the niche value to case 0), which the
+  decompiler cannot bound. Three more jumps were resolved to one or two targets only
+  ("Too many branches"). A function with such a jump fails to decompile whole (5 of
+  12: "Bad instruction count exceeded", the decompiler's flow running into another
+  function's mid-instruction), so even its bounded switches (`CMP ECX,0x55; JA`, 86
+  cases) go unresolved. disassemble_at on all 116 makes them code (16 s) but grows no
+  function body. Reading each table (length from a preceding `CMP`/`JA` bound, else up
+  to the next referenced address; 9 entries for the first, right by the `CMP AL,9`),
+  disassembling its targets and set_switch_override (dry run): 4 of the 5 failing
+  functions decompile with their switches and 50 of the 116 blocks land in functions;
+  executed blocks were targets of every table (3, 3, 4, 5, 1, 2, 1, 1, 1, 1 entries
+  of 9, 9, 5, 95, 4, 7, 4, 4, 4, 4). The next-reference length overshot the one
+  bounded table (95 for 86): the bound has to come first.
 - get_coverage's `one_sided`: a covered basic block with a non-call successor inside
   the function that ran and one that never did. On `main` of `cov_pie a`: the three
   conditional jumps of the argument checks, each with its untaken side.
