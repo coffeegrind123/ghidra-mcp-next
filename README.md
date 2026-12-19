@@ -50,6 +50,10 @@ reduced to Ghidra only and rebuilt around transactions.
   `find_outlined_functions` finds LLVM machine-outliner fragments, named or in
   stripped AArch64 code, and `inline_outlined_functions` lets the decompiler
   paste them back into their callers.
+- **Coverage.** `import_coverage` maps a drcov log (DynamoRIO, Frida or Pin tracers,
+  as Lighthouse reads them) onto the program and saves it with it; `list_coverage`
+  shows which functions ran, `get_coverage` which blocks, and which branches only
+  ever went one way.
 
 Opening programs without `GhidraProject` is what makes rollback, undo and save
 work. `GhidraProject` holds a transaction open on every program it opens, which

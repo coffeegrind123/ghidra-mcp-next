@@ -12,6 +12,7 @@ signature and documentation.
 | Tool | Listed | What it does |
 |---|---|---|
 | `apply_jni_natives` |  | Name and type every native method find_jni_natives finds, in one undo step. |
+| `clear_coverage` |  | Remove imported coverage (one label or all), in one undo step. |
 | `configure_analyzer` |  | Turn an analyzer on or off and change its settings. |
 | `emulate_function` |  | Run one function in Ghidra's p-code emulator and return what it computed. |
 | `find_capabilities` |  | Run capa's rules on the open program: what each function does (ATT&CK, MBC). |
@@ -27,15 +28,19 @@ signature and documentation.
 | `get_analysis_problems` |  | List analysis problems found by Ghidra (ERROR and WARNING bookmarks). |
 | `get_basic_blocks` |  | Get basic blocks of a function (CFG nodes with successor/predecessor lists). |
 | `get_cfg_edges` |  | Get CFG edges as (source, target) pairs (compact, for graph visualization). |
+| `get_coverage` |  | Get one function's covered and uncovered blocks, and its one-sided branches. |
 | `get_function_metrics` |  | Measure functions: size, blocks, complexity, loops, calls, callers, strings. |
 | `get_processor_info` |  | Describe the program's processor: language ID, pointer size, endianness, registers. |
 | `get_program_options` |  | List the program's option groups, or the options of one group. |
 | `get_register_name` |  | Map a register-space offset and size to the register's name. |
 | `get_switch_info` |  | Get switch/jump table structure at a computed jump instruction. |
+| `import_coverage` |  | Import a drcov block-coverage log into the program, in one undo step. |
 | `inline_outlined_functions` |  | Mark find_outlined_functions' results inline, in one undo step. |
 | `is_call_instruction` |  | Test whether the instruction at an address is a call (its flow type is a call). |
 | `is_return_instruction` |  | Test whether the instruction at an address ends the function (terminal flow). |
 | `list_analyzers` |  | List the program's auto-analysis analyzers with their settings. |
+| `list_coverage` |  | List functions with their block and instruction coverage. |
+| `list_coverage_labels` |  | List the coverage labels stored in the program, with where each came from. |
 | `list_switches` |  | Scan every function for computed-jump instructions (switch/jump tables), paginated. |
 | `load_pdb` |  | Load a Windows PDB: apply its types, symbol names and function signatures. |
 | `mark_capabilities` |  | Bookmark every capa match (type Info) so it shows in Ghidra's bookmark view. |

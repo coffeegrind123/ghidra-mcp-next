@@ -868,3 +868,13 @@ functions). Truth: the 119 `OUTLINED_FUNCTION` labels and 1,046 `.cold.N` labels
 - Verdict: outlined fragments MAYBE -> PORTED as `find_outlined_functions` /
   `inline_outlined_functions`; trap-only functions PORTED as `find_trap_functions` /
   `mark_trap_functions` (design.md "Trap-only functions and outlined fragments").
+
+Status 2026-12-19 (12.2): drcov coverage import PORTED as import_coverage /
+list_coverage / get_coverage / list_coverage_labels / clear_coverage (design.md
+"Coverage import"). Logs from DynamoRIO 11.3 in CI (fixtures.yml job `cov`; the local
+network was ~30 KB/s, too slow for the 428 MB release). Parser agrees with Lighthouse's
+block for block on its Windows v2 testcase and the four fixture logs; every block of
+the fixtures, glibc 2.39 (2,071) and Rust coreutils ls (7,106) lands on an instruction
+start with image base + module offset. Frida's drcov output (Lighthouse's
+frida-drcov.py, table version 2) is covered by a hand-built unit test only.
+

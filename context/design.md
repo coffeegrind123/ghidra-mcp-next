@@ -1096,6 +1096,53 @@ work-folder scripts in repo-survey.md's status of that date. Rules in
 - The find tools keep no cache (lane-eligible); the mark tools re-run detection and
   report requested addresses it does not flag in not_detected.
 
+## Coverage import (import_coverage, list_coverage, get_coverage, list_coverage_labels, clear_coverage)
+
+From the awesome-list survey's drcov MAYBE. Measured on 12.2 (2026-12-19) with real
+DynamoRIO 11.3 logs of `tests/live/fixtures/cov` (fixtures.yml job `cov`: a PIE and a
+non-PIE x86-64 executable and their shared library, `drrun -t drcov`, one log with
+`-dump_text`). Parser `re_mcp_ghidra.drcov` (pure), tools in `tools/coverage.py`.
+
+- Format, read from DynamoRIO's `ext/drcovlib` (drcovlib.c, modules.c) and checked
+  against Lighthouse's parser (`plugins/lighthouse/reader/parsers/drcov.py`), which
+  agrees block for block on its own Windows testcase (file version 2, 2,792 blocks, 11
+  modules) and on all four fixture logs. DynamoRIO 11.3 writes file version 3, module
+  table version 5 (`id, containing_id, start, end, entry, offset, preferred_base, path`;
+  Windows adds `checksum, timestamp`), one row per mapped segment, and prints `offset`
+  without `0x`. A v3 block start is relative to its segment, so the module offset is
+  `segment.start - first_segment.start + start`; v2 starts are module-relative.
+  Columns are read by the `Columns:` line, not by table version; a path keeps its
+  commas; `(custom fields)` sit before the path.
+- Mapping: program image base + module offset. Ghidra places an ELF at image base +
+  (vaddr - lowest PT_LOAD vaddr) (PIE at 0x100000, non-PIE at 0x400000) and a PE at
+  ImageBase + RVA, and drcov's first segment is the lowest mapped one, so every block of
+  the three binaries landed on an instruction start (29 / 29, 26 / 26, 17 / 17). `base=`
+  overrides it. A wrong base shows: from 0x7000 nothing maps (warning), from one byte
+  off most blocks start inside an instruction (warning above 5%).
+- Executed blocks in no function are reported (`outside_functions`, for
+  create_function), except in `.plt*`: Ghidra's PLT thunk covers only the first
+  `jmp`, so the lazy-binding tail (`push n; jmp PLT0`) a first call runs is in no
+  function (2-3 per run here) and is counted as `plt_stubs`. Blocks with no instruction
+  at all are `not_disassembled` (for disassemble_at).
+- Storage: one AddressSetPropertyMap per label (`coverage:<label>`) plus a JSON entry
+  in the program's "Coverage" options (source, module, import count), since the
+  property-map API cannot list names. Both are saved with the program (the labels
+  survived close and reopen), so the read tools keep no session state and may run on
+  the read lane. Import and clear are each one undo step; importing into a label
+  unions. `color` writes the code units' "Color" property, as set_color does.
+- Real-size run (12.2, 1.5 GB heap; work folder `ghidra-mcp-next-work/2026-12-19/cov/`,
+  `measure.py`): one drcov log of `ls -la /usr/bin` on the runner (Rust coreutils
+  `ls`, 11.8 MB, 23,574 functions; its glibc 2.39 `libc.so.6`, 3,750). libc: 2,071 / 2,071
+  blocks on instruction starts, 261 functions hit, import 0.3 s, list_coverage 0.9 s
+  (state=all over 3,647 functions 5.9 s). ls: 7,106 / 7,106, 1,165 hit, import 0.8 s,
+  list_coverage 2.3 s (all, 22,600 functions, 18.2 s). 116 executed ls blocks had no
+  instruction in Ghidra; objdump shows real `.text` code there, several right after a
+  `call` (the wrongly-noreturn callee pattern, gotchas.md in the skill).
+- get_coverage's `one_sided`: a covered basic block with a non-call successor inside
+  the function that ran and one that never did. On `main` of `cov_pie a`: the three
+  conditional jumps of the argument checks, each with its untaken side.
+
+
 ## Documentation ranking (score_documentation ties)
 
 In a stripped binary every function scores the same (45: no name, prototype, plate or
