@@ -289,8 +289,11 @@ jobs:
           set -eux
           DR_TAG=release_11.3.0-1
           DR_NAME=DynamoRIO-Linux-11.3.0
-          curl -sSL "https://github.com/DynamoRIO/dynamorio/releases/download/$DR_TAG/$DR_NAME.tar.gz" | tar -xz -C "$RUNNER_TEMP"
-          DR="$RUNNER_TEMP/$DR_NAME"
+          DR="$RUNNER_TEMP/dynamorio"
+          mkdir -p "$DR"
+          curl -sSL "https://github.com/DynamoRIO/dynamorio/releases/download/$DR_TAG/$DR_NAME.tar.gz" \
+            | tar -xz -C "$DR" --strip-components=1
+          ls "$DR" "$DR/bin64"
           run() {
             out=$1; shift
             d=$(mktemp -d)
