@@ -310,6 +310,11 @@ jobs:
           done
           sed -n '/^BB Table/,$p' drcov_pie_a_text.log | head -40
           sha256sum cov_pie cov_nopie libcovlib.so drcov_*.log
+          # Measurement only, not committed: a real program and its libc.
+          mkdir -p "$RUNNER_TEMP/measure"
+          CMD=(/usr/bin/ls -la /usr/bin); run "$RUNNER_TEMP/measure/drcov_ls.log"
+          cp /usr/bin/ls "$(readlink -f /lib/x86_64-linux-gnu/libc.so.6)" "$RUNNER_TEMP/measure/"
+          ls -la "$RUNNER_TEMP/measure"
       - uses: actions/upload-artifact@v4
         with:
           name: cov-fixture
@@ -318,3 +323,7 @@ jobs:
             tests/live/fixtures/cov/cov_nopie
             tests/live/fixtures/cov/libcovlib.so
             tests/live/fixtures/cov/drcov_*.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cov-measure
+          path: ${{ runner.temp }}/measure/
