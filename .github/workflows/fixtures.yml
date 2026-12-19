@@ -264,3 +264,54 @@ jobs:
         with:
           name: frags-fixture
           path: tests/live/fixtures/frags/*.so
+
+  cov:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build the coverage fixture (PIE and non-PIE x86-64, with its own library)
+        working-directory: tests/live/fixtures/cov
+        run: |
+          set -eux
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          "$CC" --version | head -1
+          FLAGS="-O1 -fno-stack-protector -fno-inline -Wl,--build-id=none"
+          "$CC" $FLAGS -fPIC -shared -o libcovlib.so covlib.c
+          "$CC" $FLAGS -fPIE -pie -o cov_pie cov.c -L. -lcovlib -Wl,-rpath,'$ORIGIN'
+          "$CC" $FLAGS -fno-pie -no-pie -o cov_nopie cov.c -L. -lcovlib -Wl,-rpath,'$ORIGIN'
+          readelf -lW cov_pie cov_nopie libcovlib.so | grep -E 'LOAD|Type:|^File'
+          nm cov_pie | grep -E ' [tT] '
+          nm cov_nopie | grep -E ' [tT] '
+          ./cov_pie a; ./cov_pie b 200; ./cov_nopie a || true
+      - name: Record drcov logs with DynamoRIO
+        working-directory: tests/live/fixtures/cov
+        run: |
+          set -eux
+          DR_TAG=release_11.3.0-1
+          DR_NAME=DynamoRIO-Linux-11.3.0
+          curl -sSL "https://github.com/DynamoRIO/dynamorio/releases/download/$DR_TAG/$DR_NAME.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          DR="$RUNNER_TEMP/$DR_NAME"
+          run() {
+            out=$1; shift
+            d=$(mktemp -d)
+            "$DR/bin64/drrun" -t drcov -logdir "$d" "$@" -- "${CMD[@]}"
+            ls "$d"
+            mv "$d"/drcov.*.log "$out"
+          }
+          CMD=(./cov_pie a); run drcov_pie_a.log
+          CMD=(./cov_pie b 200); run drcov_pie_b.log
+          CMD=(./cov_nopie a); run drcov_nopie_a.log
+          CMD=(./cov_pie a); run drcov_pie_a_text.log -dump_text
+          for f in drcov_*.log; do
+            echo "== $f"; head -c 3000 "$f" | sed -n '1,/^BB Table/p'
+          done
+          sed -n '/^BB Table/,$p' drcov_pie_a_text.log | head -40
+          sha256sum cov_pie cov_nopie libcovlib.so drcov_*.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cov-fixture
+          path: |
+            tests/live/fixtures/cov/cov_pie
+            tests/live/fixtures/cov/cov_nopie
+            tests/live/fixtures/cov/libcovlib.so
+            tests/live/fixtures/cov/drcov_*.log
