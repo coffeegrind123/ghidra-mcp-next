@@ -319,10 +319,11 @@ jobs:
         working-directory: tests/live/fixtures/cov
         run: |
           set -eux
-          # frida-drcov.py uses enumerateModulesSync and enumerateThreads({onMatch}),
-          # both gone in Frida 17.
+          # frida-drcov.py (Jan 2024) needs the Frida of its time: 16.7 serializes a
+          # Module without the id and end the script adds (KeyError: 'id'), and 17
+          # drops enumerateModulesSync and enumerateThreads({onMatch}).
           python3 -m venv "$RUNNER_TEMP/fv"
-          "$RUNNER_TEMP/fv/bin/pip" install -q 'frida==16.7.19'
+          "$RUNNER_TEMP/fv/bin/pip" install -q 'frida==16.1.11'
           LH=bba8d912534096827b568417e67afa989f4ea158
           curl -sSLo "$RUNNER_TEMP/frida-drcov.py" \
             "https://raw.githubusercontent.com/gaasedelen/lighthouse/$LH/coverage/frida/frida-drcov.py"

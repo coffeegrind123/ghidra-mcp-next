@@ -64,6 +64,8 @@ def main(tracer: str, out: str, argv: list[str]) -> None:
         sys.exit("target did not exit")
     lh.save_coverage()
     print(f"{out}: {len(lh.modules)} modules, {len(lh.bbs)} blocks")
+    if not lh.modules or not lh.bbs:
+        sys.exit("no modules or no blocks recorded")
 
 
 if __name__ == "__main__":
