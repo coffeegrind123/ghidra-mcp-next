@@ -776,6 +776,80 @@ shares (`_replace_targets`).
   case `put("...")`) into relative lookup tables of string offsets and one call, no
   indirect jump at all: each case now calls its own function.
 
+## GOT calls and tail calls (repair_got_flow)
+
+Measured on 12.2 (2026-12-20) on ls (Rust coreutils) after recover_jump_tables (work
+folder `ghidra-mcp-next-work/2026-12-19/jt2/`, a fresh copy per run under
+`2026-12-20/gf*/`). The rules are pure (`re_mcp_ghidra.got_flow`,
+`tests/test_got_flow_pure.py`); the Ghidra side is `tools/got_flow.py`. Fixture:
+`tests/live/fixtures/gotflow` (clang 22, `-fno-plt`, two translation units: clang uses
+the GOT only for functions another unit defines).
+
+- The 20 functions recover_jump_tables left failing ("Bad instruction count
+  exceeded", decompiler `FlowInfo::countBadData`) had clean references; the
+  decompiler's flow left the body two ways. (1) `CALL [slot]` to a noreturn function
+  (12 of 20; Rust's slice-index panic, 495 callers, and panic, 512): the decompiler
+  resolves a CALLIND's target only after flow, so marking the callee noreturn alone
+  changes nothing and the flow falls into the next function. (2) `JMP [slot]` tail
+  calls (8 of 20): read as one-entry switches, the callee's code spliced in.
+- Fix per site: a noreturn call gets a `CALL_OVERRIDE_UNCONDITIONAL` reference to the
+  slot's value, made primary (the decompiler then prints "Subroutine does not
+  return"); a tail jump gets flow override `CALL_RETURN` plus the same reference.
+  `FlowOverride` has no CALL_TERMINATOR. A jump qualifies when it has one data
+  reference (its slot; `INDIRECTION` counts as flow and indirect, so it is excluded
+  from the flows), the slot is initialized, not executable and not writable (`.got`
+  under RELRO is read-only in Ghidra), its value is a function entry, and its other
+  flow references point only at that value (3,281 of the 4,125 carried Ghidra's own
+  COMPUTED_JUMP to it). AArch64 `adrp; ldr xN; br/blr xN`: the slot comes from the
+  load that last wrote the branch register, up to 4 instructions back (the fixture
+  has one instruction between). Writable slots holding no code address are
+  variables and ignored; one holding code is reported skipped (1 on ls), as is a
+  zero slot (1, an unresolved import).
+- Noreturn: find_trap_functions' fixpoint, seeded also from the callers of
+  functions already noreturn (`_trap_functions(from_noreturn=True)`). Ghidra does
+  not carry noreturn through GOT calls: Rust's allocation-failure path ends in
+  `jmp [slot of abort]` through six GOT-called functions, one of them
+  (`raw_vec::handle_error`) with 492 callers. Traps alone found 60, with the seeds 94;
+  calls overridden 4,440 -> 5,208; functions decompiling code outside their body
+  after the repair 803 -> 319.
+- Slot targets inside another body (488 distinct; Ghidra followed the tail jump's
+  COMPUTED_JUMP and grew the caller over the callee) or in none get a function
+  (`CreateFunctionCmd`), then the host's body is fixed up. Tail jumps are converted
+  before, so the fixup no longer follows them.
+- Stored switch overrides are kept per function and the decompiler receives all of
+  them: one for a jump the function no longer reaches kills the decompiler process
+  ("Decompiler process died", not a decompile error; 0x34354a, whose override for
+  0x345deb had been written while 0x345dd7's code was in its body). Variants on that
+  function: CALL_RETURN alone died, override reference alone decompiled (but kept the
+  splice), stack purge 0 or NewFunctionStackAnalysisCmd on the callee died, clearing
+  the stale override fixed it. So every host whose body changed has the overrides
+  for jumps now outside it moved to the function holding them (62 on ls).
+- The same death after a noreturn call: 0x62aada decompiled before the repair and
+  died after, because the code after its noreturn call (0x62ab22, another function
+  Ghidra had merged in through the fallthrough) held a switch override. Where the
+  code after an overridden noreturn call lies in the caller's body and nothing but
+  the fallthrough flows to it (376 on ls), its references decide: from
+  `.eh_frame` / `.eh_frame_hdr` (an unwind FDE starts there) 229, a function; only
+  from `.gcc_except_table` 86, a landing pad of the caller; none 61, the `ud2` or
+  `jmp` left after the call. A function is created for the 229 only.
+  `fixupFunctionBody` keeps landing pads (3,000 functions sampled, none changed), and
+  the listing fallthrough after an overridden call is left as is.
+- Whole ls (one undo step, verify, 328 s): 94 marked noreturn, 5,208 calls
+  overridden, 4,125 tail calls, 722 functions created (493 slot targets, 229 unwind
+  starts), 62 overrides moved, 2 skipped. Of the changed functions, 93 failed before
+  and all decompile; 1,344 decompiled code outside their body, 56 after. Whole
+  program: failing 74 -> 4 (the 4 fail the same way before and after: 0x302b65,
+  0x3020cf, 0x33de0a with overlapping instructions at other jump targets, 0x6c963c
+  "no pcode"), code outside the body 3,172 -> 321 of 23,272 -> 23,994 functions;
+  19 of the original 20 decompile (0x302b65 is a two-target jump without an override,
+  not a GOT site; `verify` writes such overrides only in functions the repair
+  changed). A second run changes nothing (9,333 sites already done, 53 s).
+- Not done: the listing fallthrough after an overridden noreturn call stays (the
+  decompiler and body fixups do not need it cleared). On AArch64 the register that
+  held the target shows as an extra argument (`gf_index_fail(gf_index_fail,
+  param_3)`) until the callee has a prototype: the override turns CALLIND into CALL
+  and the register stays live.
+
 ## Bitfields (add_struct_member "base:bits")
 
 Measured on 12.2 (2026-12-06, an `execute` probe on `peapp.exe`, uint members):

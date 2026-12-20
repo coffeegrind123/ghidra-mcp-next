@@ -182,11 +182,13 @@ def _flow_callers(program, entry) -> set:
     return out
 
 
-def _trap_functions(program) -> tuple[list[TrapFunction], int]:
+def _trap_functions(program, *, from_noreturn: bool = False) -> tuple[list[TrapFunction], int]:
     """Every function not yet noreturn whose paths all end in a fatal trap.
 
     Returns (found, already): *already* counts trap-only functions Ghidra or a user
     marked before. Fixpoint: a function whose paths end in found functions is found.
+    *from_noreturn* also starts from the callers of functions already noreturn
+    (abort, exit): Ghidra does not carry noreturn through calls via a GOT slot.
     """
     processor = _processor(program)
     fm = program.getFunctionManager()
@@ -198,6 +200,14 @@ def _trap_functions(program) -> tuple[list[TrapFunction], int]:
         f = fm.getFunctionContaining(ins.getAddress())
         if f is not None and not f.isThunk():
             candidates[f.getEntryPoint().getOffset()] = f
+    if from_noreturn:
+        for f in fm.getFunctions(True):
+            cancel.check()
+            if not f.hasNoReturn():
+                continue
+            for g in _flow_callers(program, f.getEntryPoint()):
+                if not g.isThunk() and not g.hasNoReturn():
+                    candidates[g.getEntryPoint().getOffset()] = g
 
     found: dict = {}
     already = 0
