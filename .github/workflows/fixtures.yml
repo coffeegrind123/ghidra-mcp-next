@@ -303,6 +303,39 @@ jobs:
             tests/live/fixtures/jumptab/jumptab
             tests/live/fixtures/jumptab/drcov_jumptab.log
 
+  gotflow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build GOT-only call libraries (-fno-plt, x86-64 and AArch64)
+        working-directory: tests/live/fixtures/gotflow
+        run: |
+          set -eux
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          command -v ld.lld || { sudo apt-get update && sudo apt-get install -y lld; }
+          OBJDUMP=$(command -v llvm-objdump || ls /usr/lib/llvm-*/bin/llvm-objdump | sort -V | tail -1)
+          READELF=$(dirname "$OBJDUMP")/llvm-readelf
+          STRIP=$(dirname "$OBJDUMP")/llvm-strip
+          "$CC" --version | head -1
+          FLAGS="-O2 -fPIC -shared -nostdlib -fno-plt -fuse-ld=lld -Wl,-z,now -Wl,--build-id=none -fno-stack-protector"
+          "$CC" --target=x86_64-linux-gnu $FLAGS -o libgotflow_x64.so gotflow.c
+          "$CC" --target=aarch64-linux-gnu $FLAGS -o libgotflow_arm64.so gotflow.c
+          for f in libgotflow_x64.so libgotflow_arm64.so; do
+            "$OBJDUMP" -d --no-show-raw-insn "$f" | tee "$RUNNER_TEMP/$f.s"
+            "$READELF" -SW -r "$f"
+            "$STRIP" --strip-all -o "${f%.so}_stripped.so" "$f"
+          done
+          # The calls between its own functions must stay GOT loads.
+          grep -Eq 'callq?[[:space:]]+\*0x[0-9a-f]+\(%rip\)' "$RUNNER_TEMP/libgotflow_x64.so.s"
+          grep -Eq 'jmpq?[[:space:]]+\*0x[0-9a-f]+\(%rip\)' "$RUNNER_TEMP/libgotflow_x64.so.s"
+          grep -Eq 'blr[[:space:]]+x' "$RUNNER_TEMP/libgotflow_arm64.so.s"
+          grep -Eq 'br[[:space:]]+x' "$RUNNER_TEMP/libgotflow_arm64.so.s"
+          sha256sum *.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gotflow-fixture
+          path: tests/live/fixtures/gotflow/*.so
+
   cov:
     runs-on: ubuntu-latest
     steps:
