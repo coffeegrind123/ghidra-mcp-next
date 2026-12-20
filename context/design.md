@@ -761,6 +761,20 @@ shares (`_replace_targets`).
   the bogus 7th target only lay inside another function once other bodies had
   grown) and one new table in code the first run made. A guessed table cut back to
   the references it already has counts as complete (it was reported as applied).
+- The fixture (`tests/live/fixtures/jumptab`, clang 22) showed one more overshoot:
+  `mixed` has an unbounded 6-entry table right before a bounded switch's table,
+  whose LEA runs only after the first switch's cases, so it is not code (and has no
+  reference) while the first length is guessed; the guess read 8, and entries 6-7
+  were real code of the same function. Disassembly creates no data references, so
+  after the targets are made code a guessed length is measured again, also
+  stopping at the lowest constant (a LEA) that the function's code or the new code
+  writes inside the table. A second run must see the same, hence the whole body.
+  Whole ls with it (2026-12-20, saved copy, 203 s): 1,019 applied, 16 skipped, 679
+  overrides, 6,619 targets made code, 259 of 279 failing functions decompile (20
+  still fail), executed-unreached 0, re-import not_disassembled_count 0; a second
+  run applies 4 (as above). Clang 22 also turned the fixture's first version (every
+  case `put("...")`) into relative lookup tables of string offsets and one call, no
+  indirect jump at all: each case now calls its own function.
 
 ## Bitfields (add_struct_member "base:bits")
 

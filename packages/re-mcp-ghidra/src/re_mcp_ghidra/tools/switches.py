@@ -282,7 +282,8 @@ def _pcode_shape(program, ins):
             value = _scale(a, b) if b is not None and set(b) == {None} else _scale(b, a)
         elif code == PcodeOp.INT_LEFT:
             b = term(ins_[1])
-            value = _scale(term(ins_[0]), {None: 1 << b[None]}) if b and set(b) == {None} else None
+            shift = b[None] if b is not None and set(b) == {None} else -1
+            value = _scale(term(ins_[0]), {None: 1 << shift}) if 0 <= shift < 64 else None
         else:
             value = None
         if code == PcodeOp.LOAD and mem is None:
@@ -511,28 +512,53 @@ def _read_table(program, jump, func, shape: Shape):
     return targets[:take], bad, (reasons[bad] if bad is not None else "")
 
 
-def _disassemble_targets(program, targets) -> tuple[set[int], int | None]:
+def _disassemble_targets(program, targets) -> tuple[set[int], int | None, object]:
     """Disassemble the targets one by one in table order (following flow).
 
-    Returns the offsets made code, and the first entry that is not an instruction
+    Returns the offsets made code, the first entry that is not an instruction
     start afterwards (None if all are): an entry past the real end of a guessed
     table can look like code until an earlier target's flow covers it (ls 0x27dc57:
-    entry 42 lands inside the LEA of the next switch).
+    entry 42 lands inside the LEA of the next switch), and the AddressSet of all
+    the new code.
     """
     from ghidra.app.cmd.disassemble import DisassembleCommand  # noqa: PLC0415
+    from ghidra.program.model.address import AddressSet  # noqa: PLC0415
 
     listing = program.getListing()
     made: set[int] = set()
+    code = AddressSet()
     for k, target in enumerate(targets):
         if listing.getInstructionAt(target) is not None:
             continue
         if listing.getInstructionContaining(target) is not None:
-            return made, k
-        DisassembleCommand(target, None, True).applyTo(program, job_monitor())
+            return made, k, code
+        cmd = DisassembleCommand(target, None, True)
+        cmd.applyTo(program, job_monitor())
+        new = cmd.getDisassembledAddressSet()
+        if new is not None:
+            code.add(new)
         if listing.getInstructionAt(target) is None:
-            return made, k
+            return made, k, code
         made.add(int(target.getOffset()))
-    return made, None
+    return made, None, code
+
+
+def _constant_into(program, code, table: int, cap: int) -> int | None:
+    """The lowest address in (table, table + cap entries) that code in *code* writes
+    as a constant (a LEA of the next table).
+
+    Disassembly alone creates no data references (analysis does), so the next table
+    a new LEA points at is invisible to _next_reference; the function's own body is
+    included, so a second run sees the LEA the first one made code.
+    """
+    end = table + cap * ENTRY_SIZE
+    best = None
+    it = program.getListing().getInstructions(code, True)
+    while it.hasNext():
+        _, _, const, _ = _pcode_shape(program, it.next())
+        if const is not None and table < const < end and (best is None or const < best):
+            best = const
+    return best
 
 
 def _dropped(program, ins, func, known, targets) -> list:
@@ -756,7 +782,7 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
                 continue
             entry = int(func.getEntryPoint().getOffset())
             jump = int(ins.getAddress().getOffset())
-            made, lost = _disassemble_targets(program, targets)
+            made, lost, new_code = _disassemble_targets(program, targets)
             disassembled += len(made)
             if lost is not None:
                 if shape.rule in EXACT_RULES or lost == 0:
@@ -793,6 +819,41 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
                     continue
             else:
                 cut = ""
+            # The next table's LEA may only become code with these targets (fixture
+            # mixed: a bounded switch runs after the unbounded one's cases), so a
+            # guessed length is measured again now.
+            if shape.rule not in EXACT_RULES:
+                table = ins.getAddress().getNewAddress(shape.table)
+                ends = [
+                    e
+                    for e in (
+                        _next_reference(program, table, shape.cap),
+                        _constant_into(
+                            program, new_code.union(func.getBody()), shape.table, shape.cap
+                        ),
+                    )
+                    if e is not None
+                ]
+                again = jt_table_length(shape, min(ends) if ends else None)
+                if again < len(targets):
+                    cut = f"cut at entry {again}: the next table starts there"
+                    targets = targets[:again]
+                    dropped = _dropped(program, ins, func, _computed_refs(ins), targets)
+                    if dropped:
+                        rows.append(
+                            _row(
+                                ins,
+                                func,
+                                shape,
+                                rounds,
+                                entries=len(targets),
+                                disassembled=len(made),
+                                reason=f"{cut}, which would drop "
+                                f"{format_address(dropped[0].getOffset())}, a target it "
+                                "already has",
+                            )
+                        )
+                        continue
             if entry not in decompiled:
                 state = "not_checked"
             elif decompiled[entry] is None:
