@@ -317,9 +317,14 @@ jobs:
           READELF=$(dirname "$OBJDUMP")/llvm-readelf
           STRIP=$(dirname "$OBJDUMP")/llvm-strip
           "$CC" --version | head -1
-          FLAGS="-O2 -fPIC -shared -nostdlib -fno-plt -fuse-ld=lld -Wl,-z,now -Wl,--build-id=none -fno-stack-protector"
-          "$CC" --target=x86_64-linux-gnu $FLAGS -o libgotflow_x64.so gotflow.c
-          "$CC" --target=aarch64-linux-gnu $FLAGS -o libgotflow_arm64.so gotflow.c
+          CFLAGS="-O2 -fPIC -fno-plt -fno-stack-protector"
+          LDFLAGS="-shared -nostdlib -fuse-ld=lld -Wl,-z,now -Wl,--build-id=none"
+          for t in x64:x86_64-linux-gnu arm64:aarch64-linux-gnu; do
+            n=${t%%:*}; T=${t#*:}
+            "$CC" --target=$T $CFLAGS -DPART=1 -c -o "$RUNNER_TEMP/$n-1.o" gotflow.c
+            "$CC" --target=$T $CFLAGS -DPART=2 -c -o "$RUNNER_TEMP/$n-2.o" gotflow.c
+            "$CC" --target=$T $LDFLAGS -o libgotflow_$n.so "$RUNNER_TEMP/$n-1.o" "$RUNNER_TEMP/$n-2.o"
+          done
           for f in libgotflow_x64.so libgotflow_arm64.so; do
             "$OBJDUMP" -d --no-show-raw-insn "$f" | tee "$RUNNER_TEMP/$f.s"
             "$READELF" -SW -r "$f"
