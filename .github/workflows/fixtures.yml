@@ -341,6 +341,37 @@ jobs:
           name: gotflow-fixture
           path: tests/live/fixtures/gotflow/*.so
 
+  tailjump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build conditional tail jumps (clang -Os) and a hot/cold split (gcc -O2)
+        working-directory: tests/live/fixtures/tailjump
+        run: |
+          set -eux
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          "$CC" --version | head -1
+          gcc --version | head -1
+          "$CC" -Os -fPIE -pie -fno-stack-protector -Wl,--build-id=none -o tailjump tailjump.c
+          gcc -O2 -fPIE -pie -fno-stack-protector -freorder-blocks-and-partition \
+            -Wl,--build-id=none -o coldpart coldpart.c
+          objdump -d --no-show-raw-insn tailjump | tee "$RUNNER_TEMP/tailjump.s"
+          objdump -d --no-show-raw-insn coldpart | tee "$RUNNER_TEMP/coldpart.s"
+          # The tail calls must stay folded into conditional jumps, and the cold
+          # part must stay a separate piece reached by one.
+          grep -Eq 'j[a-ln-z][a-z]*[[:space:]]+[0-9a-f]+ <tj_slow>' "$RUNNER_TEMP/tailjump.s"
+          test "$(grep -Ec 'j[a-z]+[[:space:]]+[0-9a-f]+ <tj_shared>' "$RUNNER_TEMP/tailjump.s")" -ge 2
+          grep -Eq 'j[a-ln-z][a-z]*[[:space:]]+[0-9a-f]+ <cp_split.cold>' "$RUNNER_TEMP/coldpart.s"
+          ./tailjump || true
+          ./coldpart || true
+          sha256sum tailjump coldpart
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tailjump-fixture
+          path: |
+            tests/live/fixtures/tailjump/tailjump
+            tests/live/fixtures/tailjump/coldpart
+
   cov:
     runs-on: ubuntu-latest
     steps:
