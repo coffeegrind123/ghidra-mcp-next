@@ -76,6 +76,12 @@ async def _scenario(work: Path) -> dict[str, Any]:
         out["again"] = await rec.tool("recover_jump_tables")
         out["undo_all"] = await rec.tool("undo")
         out["after_undo"] = await _decompiled(rec)
+        out["refs_only"] = await rec.tool("recover_jump_tables", override="never")
+        out["refs_only_c"] = await _decompiled(rec)
+        out["complete"] = await rec.tool("recover_jump_tables")
+        out["complete_c"] = await _decompiled(rec)
+        out["undo_complete"] = await rec.tool("undo")
+        out["undo_refs_only"] = await rec.tool("undo")
         out["import"] = await rec.tool("import_coverage", path=str(work / LOG.name), label="run")
         out["covered"] = await rec.tool("recover_jump_tables", label="run", override="never")
         out["no_label"] = await rec.tool("recover_jump_tables", label="nosuch")
@@ -170,6 +176,20 @@ def test_one_undo_step(run):
     assert "jump" in _ok(run["undo_one"])["step"], run["undo_one"]
     assert "jump" in _ok(run["undo_all"])["step"], run["undo_all"]
     assert run["after_undo"] == run["before"]
+
+
+def test_complete_table_the_decompiler_misses_gets_an_override(run):
+    # override="never" leaves right references the decompiler does not read.
+    assert _ok(run["refs_only"])["overrides"] == 0
+    assert 'puts("u7")' not in run["refs_only_c"]["unbounded"], run["refs_only_c"]
+    rows = _rows(run["complete"])
+    for name in ("unbounded", "folded"):
+        (row,) = rows[name]
+        assert row["override"] and row["decompiler"] == "not_recovered", row
+        assert run["complete_c"][name] == run["after"][name]
+    assert "masked" not in rows, rows  # the decompiler reads that one right
+    _ok(run["undo_complete"])
+    _ok(run["undo_refs_only"])
 
 
 def test_coverage_check(run):

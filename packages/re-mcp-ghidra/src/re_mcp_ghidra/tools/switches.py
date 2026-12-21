@@ -180,7 +180,9 @@ class JumpTableRow(BaseModel):
     refs_before: int = Field(description="Jump references it had before.")
     disassembled: int = Field(description="Targets made code.")
     override: bool = Field(description="Override written.")
-    decompiler: str = Field(description="Before: recovered, not_recovered, failed, not_checked.")
+    decompiler: str = Field(
+        description="Before: recovered, not_recovered, over_read, failed, not_checked."
+    )
     executed: int | None = Field(description="Targets the coverage label ran.")
     status: str = Field(description="applied or skipped.")
     reason: str = Field(default="", description="Why skipped, or where a guess was cut.")
@@ -598,12 +600,27 @@ def _register_jumps(program, view):
             yield ins
 
 
-def _decompiled_tables(res) -> dict[int, int]:
-    """Switches the decompiler recovered in one function: jump offset -> case count."""
-    out: dict[int, int] = {}
+def _decompiled_tables(res) -> dict[int, list[int]]:
+    """Switches the decompiler recovered in one function: jump offset -> case offsets.
+
+    Without the default, which getCases() lists last and getLabelValues() leaves out:
+    it is not a table entry, and a tail jump there puts it in another function.
+    """
+    out: dict[int, list[int]] = {}
     for table in res.getHighFunction().getJumpTables():
-        out[int(table.getSwitchAddress().getOffset())] = len(table.getCases())
+        cases = [int(a.getOffset()) for a in table.getCases()]
+        labels = len(table.getLabelValues())
+        out[int(table.getSwitchAddress().getOffset())] = cases[:labels] if labels else cases
     return out
+
+
+def _over_read(program, ins, func, cases: list[int], targets) -> bool:
+    """Whether the decompiler read past the table's end: a case that is not one of
+    *targets* and cannot be a case of this jump (data, another function's code)."""
+    extra = set(cases) - {int(t.getOffset()) for t in targets}
+    return any(
+        _bad_target(program, _addr(program, c), ins, func, exact=False) is not None for c in extra
+    )
 
 
 def _executed_unreached(program, covered, view) -> list[str]:
@@ -678,6 +695,78 @@ def _scan(program, view, handled: set, stats: dict, prop_cache: dict) -> list:
     return found
 
 
+def _override_complete(program, complete: list[tuple], round_: int) -> list[dict]:
+    """Override the tables in *complete* that the decompiler misses or reads too far.
+
+    Their references are right already, but the decompiler ignores references and
+    measures an unbounded table itself: on ls it took the next table's entries for
+    cases and decompiled other functions' code into the switch. Writes only the
+    override; an existing one is left alone, and so is a jump the decompiler does not
+    reach (an override for one kills its process). *complete* holds (jump, shape,
+    targets).
+    """
+    from ghidra.program.model.pcode import PcodeOp  # noqa: PLC0415
+    from java.util import ArrayList  # noqa: PLC0415
+
+    from re_mcp_ghidra.parallel_decompile import decompile_many  # noqa: PLC0415
+
+    fm = program.getFunctionManager()
+    held: dict[int, list[tuple]] = {}
+    funcs = {}
+    for ins, shape, targets in complete:
+        func = fm.getFunctionContaining(ins.getAddress())
+        if func is None or _override_cases(program, func, ins.getAddress()) is not None:
+            continue
+        entry = int(func.getEntryPoint().getOffset())
+        funcs[entry] = func
+        held.setdefault(entry, []).append((ins, shape, targets))
+    if not funcs:
+        return []
+
+    def read(res) -> tuple[dict[int, list[int]], set[int]]:
+        """(recovered tables, jumps the decompiler reached and made a call)."""
+        missed = set()
+        for ins, _, _ in held[int(res.getFunction().getEntryPoint().getOffset())]:
+            ops = res.getHighFunction().getPcodeOps(ins.getAddress())
+            if any(op.getOpcode() == PcodeOp.CALLIND for op in ops):
+                missed.add(int(ins.getAddress().getOffset()))
+        return _decompiled_tables(res), missed
+
+    rows = []
+    for entry, res in decompile_many(list(funcs.values()), _DECOMPILE_TIMEOUT_S, read).items():
+        func = funcs[entry]
+        for ins, shape, targets in held[entry]:
+            cancel.check()
+            if res.text is None:
+                state = "failed"
+            else:
+                tables, missed = res.text
+                jump = int(ins.getAddress().getOffset())
+                if jump in missed:
+                    state = "not_recovered"
+                elif _over_read(program, ins, func, tables.get(jump, []), targets):
+                    state = "over_read"
+                else:
+                    continue
+            dests = ArrayList()
+            for target in targets:
+                dests.add(target)
+            _new_override(func, ins.getAddress(), dests).writeOverride(func)
+            rows.append(
+                _row(
+                    ins,
+                    func,
+                    shape,
+                    round_,
+                    entries=len(targets),
+                    decompiler=state,
+                    override=True,
+                    status="applied",
+                )
+            )
+    return rows
+
+
 def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
     """recover_jump_tables' work, inside the caller's transaction."""
     from ghidra.program.model.address import AddressSet  # noqa: PLC0415
@@ -691,6 +780,7 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
     touched: set[int] = set()
     failed_before: set[int] = set()
     prop_cache: dict = {}
+    complete: list[tuple] = []
     disassembled = 0
     rounds = 0
 
@@ -734,6 +824,7 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
             want = [int(a.getOffset()) for a in targets]
             if sorted(set(have)) == sorted(set(want)) and len(have) == len(set(want)):
                 stats["complete"] += 1
+                complete.append((ins, shape, targets))
                 continue
             dropped = _dropped(program, ins, func, known, targets)
             if dropped and shape.rule not in EXACT_RULES:
@@ -753,7 +844,7 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
         if not work:
             break
 
-        decompiled: dict[int, dict[int, int] | None] = {}
+        decompiled: dict[int, dict[int, list[int]] | None] = {}
         if override == "auto" or verify:
             funcs = {int(f.getEntryPoint().getOffset()): f for _, f, _, _ in work}
             for entry, res in decompile_many(
@@ -858,10 +949,14 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
                 state = "not_checked"
             elif decompiled[entry] is None:
                 state = "failed"
+            elif jump not in decompiled[entry]:
+                state = "not_recovered"
+            elif _over_read(program, ins, func, decompiled[entry][jump], targets):
+                state = "over_read"
             else:
-                state = "recovered" if jump in decompiled[entry] else "not_recovered"
+                state = "recovered"
             write = override == "always" or (
-                override == "auto" and state in ("failed", "not_recovered")
+                override == "auto" and state in ("failed", "not_recovered", "over_read")
             )
             # A cut table can come out as what the jump already has (a second run).
             have = sorted({int(a.getOffset()) for a in _computed_refs(ins)})
@@ -886,6 +981,9 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
             if covered is not None:
                 row["executed"] = len({int(t.getOffset()) for t in targets if covered.contains(t)})
             rows.append(row)
+
+    if override == "auto":
+        rows += _override_complete(program, complete, rounds)
 
     out = {
         **stats,
@@ -1109,7 +1207,7 @@ def register(mcp: FastMCP) -> None:
         function: Annotated[
             str,
             Field(
-                description="Only the computed jumps in this function (address or name); "
+                description="Only the jumps in this function (address or name); "
                 'empty scans the whole program. Example: "FUN_00335e80"'
             ),
         ] = "",
@@ -1117,8 +1215,8 @@ def register(mcp: FastMCP) -> None:
             Literal["auto", "always", "never"],
             Field(
                 description="When to write a decompiler override: auto decompiles each "
-                "affected function and overrides the jumps it does not recover (all of a "
-                "function that fails); always; never (references and code only). "
+                "affected function and overrides the jumps it misses or over-reads (all if "
+                "it fails); always; never (references and code only). "
                 'Example: "auto"'
             ),
         ] = "auto",
