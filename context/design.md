@@ -850,6 +850,69 @@ the GOT only for functions another unit defines).
   param_3)`) until the callee has a prototype: the override turns CALLIND into CALL
   and the register stays live.
 
+## Direct tail jumps (repair_tail_jumps)
+
+Measured on 12.2 (2026-12-21) on ls after recover_jump_tables and repair_got_flow
+(work folder `ghidra-mcp-next-work/2026-12-21/`, `run/c1.py` the census). The rules are
+pure (`re_mcp_ghidra.tail_jumps`, `tests/test_tail_jumps_pure.py`); the Ghidra side is
+`tools/tail_jumps.py`, on repair_got_flow's helpers. Fixture: `tests/live/fixtures/tailjump`
+(clang -Os for the folded tail calls, gcc -O2 for a hot/cold split).
+
+- The 321 functions still decompiling code outside their body, by the edge that leaves
+  it: 192 only a `jcc` straight to another function's entry, about 60 a computed jump
+  whose table the decompiler reads too far (next section), the rest mostly jumps to a
+  function merged into another body, or false entries inside hand-written assembly.
+- Ghidra turns `jmp f` into a call (1,320 on ls carry CALL_RETURN) and leaves `jcc f`:
+  its shared-return analysis has "Allow Conditional Jumps" off. Flow override
+  CALL_RETURN on the `jcc` is all the decompiler needs (`if (c) { f(); return; }`): on
+  the 198 functions with such a jump to a function entry, spliced 198 -> 4, none failing.
+- What separates a function from a fragment, over the 220 such jumps: 195 go to an
+  unwind entry start (`.eh_frame_hdr`), 194 of those also really called (a CALL
+  instruction, not a jump Ghidra overrode); 25 have neither, all false entries inside
+  one assembly function (0x6a802e, 0x6a6a33, 0x6abfd6, 0x6bfa00). So an unwind start is
+  required.
+- An unwind start alone is not enough: GCC gives `foo.cold` its own entry, reached by a
+  `jcc` from foo. Nothing else refers to a cold part, so the target must also be
+  called, have its address taken (a data reference from anywhere but `.eh_frame*` and
+  `.gcc_except_table`), or be jumped to from two or more unwind entries. 51 jumps on ls
+  have none of these and are skipped with that reason. A jump to the start of its own
+  function (a loop, or a cold part jumping back) is ignored.
+- 140 unwind starts had no function, every one inside another function's body; the 89
+  with evidence get one (58 called, 21 address taken, 10 shared).
+- Whole ls (one undo step, verify, 28 s): 278 tail calls (215 conditional), 89 functions
+  created, 0 overrides moved; the changed functions: spliced 240 -> 4, none failing
+  before or after. A second run changes nothing (7.6 s).
+- Both tools together (this one, then recover_jump_tables, 75 s), whole program: spliced
+  321 -> 37, failing the same 4. The 37: false entries in assembly, 11 tables
+  recover_jump_tables skips with a reason, and skipped jumps whose target another
+  function's body holds (0x271860 -> 0x271540). The FDE's first CFA instructions could
+  settle the last kind (a cold part starts with its parent's frame); not measured.
+- A callee without a prototype prints no arguments at the new call
+  (`FUN_0022f4c0()`): registers that only pass through do not count as arguments to the
+  decompiler. Decompiler Parameter ID on the callee gives
+  `FUN_0022f4c0(param_1,param_2)`.
+- ELF only: without `.eh_frame` references the tool says so and changes nothing.
+
+### Tables the decompiler reads past the end of
+
+The decompiler ignores a jump's references and measures an unbounded table itself, so a
+table whose references are right can still decompile wrong: 0x23337a has 4 targets and
+decompiled 8 cases, 3 in other functions; `AND 7` tables read 8 entries of 6.
+recover_jump_tables counted such tables complete and stopped there. With override=auto
+it now also decompiles the functions holding complete tables and writes the measured
+targets as an override where the decompiler
+
+- has a case that is not one of them and cannot be one (`_bad_target`: data, or in
+  another function). `getCases()` lists the default last with no entry in
+  `getLabelValues()`, so it is left out: a default that tail-jumps to another function
+  looked like an over-read (4 `bound` tables on ls, `mixed` in the jumptab fixture);
+- reaches the jump and gives up on it (a CALLIND at its address). No p-code there means
+  it does not reach the jump, and an override for such a jump kills the decompiler
+  process (section above). None on ls; the fixture gets there with override="never".
+
+On ls 49 overrides (34 next_reference, 15 mask); a second run writes none. It costs one
+decompile of each function with a complete table (75 s for the whole run).
+
 ## Bitfields (add_struct_member "base:bits")
 
 Measured on 12.2 (2026-12-06, an `execute` probe on `peapp.exe`, uint members):
