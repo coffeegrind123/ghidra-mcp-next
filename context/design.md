@@ -913,6 +913,58 @@ targets as an override where the decompiler
 On ls 49 overrides (34 next_reference, 15 mask); a second run writes none. It costs one
 decompile of each function with a complete table (75 s for the whole run).
 
+### Tables ended by the unwind entry
+
+Measured on 12.2 (2026-12-23) on ls after all three repairs (`2026-12-21/tj2`). The 11
+tables still skipped had been put down to overlapping tables (LLVM suffix sharing). There
+is none: they are adjacent, and each ends where its targets leave the jump's FDE. Of 1,284
+matched tables none, whatever rule gave its length, crosses its jump's FDE, and for 696
+the FDE gives the very same length. So `eh_frame` (pure, reads `.eh_frame` itself; same
+FDE count as readelf on ls, bash and libc) ends a guessed or masked table. `bound` and
+`enum_fold` still take all or nothing. Without `.eh_frame` nothing changes.
+
+What had shortened or blocked tables, each planted in `test_jump_tables_live.py`:
+
+- A reference constant propagation derived from a register (`LEA R12,[RDI + 0x50]` "into"
+  0x800d03) ended a table. Only an address the instruction itself holds counts now, and
+  every matched table's start.
+- `MOVZX EDX,R15B; CMP R15B,3; JA`: the compare is on the register the index was copied
+  from. It was missed and an older `CMP R15,0x100` taken (0x331100: 256 for 4).
+- Targets from a neighbour's table counted as "a target it already has", and one that hit
+  the jump itself (0x346ec2) looked like a merge, so the table was not even matched. A
+  computed jump from another FDE, or from the jump itself, counts for nothing; when the
+  word after the last entry leads out of the FDE the length is proven and no old target
+  can veto it.
+- Junk code: a wrong target once disassembled stays, overlaps a real case and makes
+  DisassembleCommand do nothing. It is cleared when it is in the FDE, nothing refers to
+  it, and no matched jump is in it.
+- False functions at a case (0x33de1d, 0x346d12): removed when inside the FDE but not at
+  its start, automatically named, and never called, address-taken or jumped to directly
+  from another FDE.
+
+Two orders matter. Clearing before the length is known destroyed real code: entries past
+the end are offsets from the wrong base and lead into the middle of live instructions (a
+first version cleared 0x3a8e55-0x3a8e66, another table's jump). So targets are made code
+one at a time and the end is measured again after each. And overrides are decided after
+all tables are done: decided before, 0x302d47 stopped decompiling until a second run, and
+a needless one costs the real case values (an override numbers cases by entry).
+
+A cut at a conflict used to count as complete when it left the references as they were:
+at least 12 tables were silently short (0x3a9b03: 6 of 18). Such a table is now an item
+with the reason.
+
+Whole ls (one undo step, verify, 57 s): 40 tables applied (4 bound, 1 mask, 35
+next_reference), 36 overrides, 141 targets made code, 31 junk runs cleared in 22 tables,
+2 false functions removed, no byte that was code before left undefined. Failing functions
+4 -> 1: 0x3020cf, 0x302b65 and 0x33de0a decompile (so does 0x3925fb, which failed between
+rounds, before its overrides), 0x6c963c is "No pcode" still. A second run changes nothing. The new code held 3 GOT
+tail calls, so repair_got_flow runs again after it; then spliced 37 -> 29. The one table
+skipped, 0x69241b, is in code reached only through a table of absolute pointers in
+.data.rel.ro (`JMP RAX` at 0x691e0b, loaded by a MOV), which is another shape.
+
+Known limit: a guessed GCC table with a case in `foo.cold` ends there, the cold part
+having its own FDE. None on ls (LLVM), so not measured; the reason names the entry.
+
 ## Bitfields (add_struct_member "base:bits")
 
 Measured on 12.2 (2026-12-06, an `execute` probe on `peapp.exe`, uint members):
