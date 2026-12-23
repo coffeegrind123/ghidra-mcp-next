@@ -236,6 +236,51 @@ def test_index_redefined_after_the_compare_is_no_bound():
     assert shape.rule == "next_reference"
 
 
+def late_bound(*between, size=1, first=()):
+    """ls 0x3310e5: the index is copied out before the source register is compared."""
+    return jt.match(
+        path(
+            *first,
+            ins("MOVZX", ("RDX", 4), ("R15", 1), writes={"RDX"}),
+            *between,
+            cmp("R15", size, 3),
+            ins("JA", None),
+            lea("RAX", TABLE),
+            load("RCX", "RAX", "RDX"),
+            add("RCX", "RAX"),
+            jmp("RCX"),
+        )
+    )
+
+
+def test_bound_on_the_register_the_index_was_copied_from():
+    # An older compare of the same register (CMP R15,0x100; JNC) must not win.
+    older = (cmp("R15", 8, 0x100), ins("JNC", None))
+    shape = late_bound(first=older)
+    assert (shape.length, shape.rule, shape.rule_at) == (4, "bound", 0x100C)
+    assert late_bound(size=4).length == 4
+
+
+def test_copy_source_rewritten_before_the_compare_is_no_bound():
+    shape = late_bound(ins("MOV", ("R15", 8), ("RSI", 8), writes={"R15"}))
+    assert shape.rule == "next_reference"
+
+
+def test_compare_narrower_than_the_copy_is_no_bound():
+    shape = jt.match(
+        path(
+            ins("MOV", ("RDX", 4), ("R15", 4), writes={"RDX"}),
+            cmp("R15", 1, 3),
+            ins("JA", None),
+            lea("RAX", TABLE),
+            load("RCX", "RAX", "RDX"),
+            add("RCX", "RAX"),
+            jmp("RCX"),
+        )
+    )
+    assert shape.rule == "next_reference"
+
+
 def test_hoisted_base_is_left_to_the_caller():
     # 0x216d9b: the LEA of R10 sits before a merge; the path stops at it.
     shape = jt.match(path(load("RSI", "R10", "R15"), add("RSI", "R10"), jmp("RSI")))

@@ -19,7 +19,8 @@ before the jump, in this order (design.md "Relative jump tables"):
 
 ``bound``
     ``CMP i, N`` and a ``JA`` past the table (``N + 1`` entries) or ``JAE`` (``N``),
-    or the inverted ``JBE`` / ``JB`` into it.
+    or the inverted ``JBE`` / ``JB`` into it. The compare may also be of the register
+    the index was copied from, after the copy.
 ``enum_fold``
     Rust's niche fold, ``CMP s, N; CMOVNZ i, s``: ``i`` is ``s`` unless ``s == N``,
     so ``N`` entries.
@@ -33,6 +34,10 @@ before the jump, in this order (design.md "Relative jump tables"):
 ``bound`` and ``enum_fold`` are exact: every entry must point at code, or the table
 is left alone. The others are upper bounds: the table ends at the first entry
 that does not.
+
+The compiler gives each function one unwind entry, and a table leads only into its
+own function, so the caller also ends a table at the first target outside the jump's
+entry (:mod:`re_mcp_ghidra.eh_frame`).
 
 The caller turns Ghidra instructions into :class:`Insn` and hands over the path that
 leads to the jump, newest first. Nothing here imports Ghidra.
@@ -254,6 +259,10 @@ def _length(path: list[Insn], start: int, index: str) -> tuple[int | None, str, 
     """Walk back from the table load for the index's bound; (length, rule, at, cap)."""
     cap = MAX_GUESS
     pending: int | None = None
+    # Bounds on other registers, newest first: (count, compare width, address). One
+    # holds for the index too if the index turns out to be a copy of that register
+    # made before the compare (MOVZX EDX,R15B; CMP R15B,3; JA).
+    others: dict[str, tuple[int, int, int]] = {}
     for k in range(start, len(path)):
         insn = path[k]
 
@@ -266,9 +275,14 @@ def _length(path: list[Insn], start: int, index: str) -> tuple[int | None, str, 
             n = _cmp_imm(insn, index)
             if n is not None and n + pending <= MAX_BOUNDED:
                 return n + pending, "bound", insn.address, cap
+            other, n = insn.reg(0), insn.imm(1)
+            if insn.mnemonic == "CMP" and other not in (None, index) and n is not None:
+                others.setdefault(other, (n + pending, insn.size(0), insn.address))
             pending = None
 
         if index not in insn.writes:
+            for reg in insn.writes:
+                others.pop(reg, None)
             continue
 
         m = insn.mnemonic
@@ -278,10 +292,11 @@ def _length(path: list[Insn], start: int, index: str) -> tuple[int | None, str, 
                 cap = min(cap, BYTE_INDEX_CAP)
             elif width == 2:
                 cap = min(cap, WORD_INDEX_CAP)
+        if m in _ZERO_EXTEND | _COPY and insn.reg(1) is not None:
             index = insn.reg(1)
-            continue
-        if m in _COPY and insn.reg(1) is not None:
-            index = insn.reg(1)
+            count, width, at = others.get(index, (0, 0, 0))
+            if 0 < count <= MAX_BOUNDED and width >= insn.size(1):
+                return count, "bound", at, cap
             continue
         if m in _FOLD_MOVES and insn.reg(1) is not None:
             n = _cmp_imm(_next_flag_setter(path, k + 1), insn.reg(1))
