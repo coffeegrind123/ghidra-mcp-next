@@ -6,7 +6,8 @@
 //   cs_bounded  has a bounds check before the jump
 //   cs_guessed  default is __builtin_unreachable(): the length has to be guessed
 //
-// Both keep registers saved across the switch, so the cold part starts with a frame.
+// Built twice: with -fno-ipa-ra both functions save registers across the switch, so the
+// cold parts start inside a frame; without it (coldswitch_frameless) neither does.
 // Every cold case stores a constant of its own (0xC01d..).
 
 #define KEEP __attribute__((noinline, used))

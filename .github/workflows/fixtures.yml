@@ -383,23 +383,31 @@ jobs:
         run: |
           set -eux
           gcc --version | head -1
-          gcc -O2 -fPIE -pie -fno-stack-protector -freorder-blocks-and-partition \
-            -Wl,--build-id=none -o coldswitch coldswitch.c
-          objdump -d -r --no-show-raw-insn coldswitch | tee "$RUNNER_TEMP/coldswitch.s"
-          readelf --debug-dump=frames coldswitch
-          objdump -s -j .rodata coldswitch
-          for fn in cs_bounded cs_guessed; do
-            objdump -d --no-show-raw-insn --disassemble=$fn coldswitch | tee "$RUNNER_TEMP/$fn.s"
-            grep -Eq 'jmp[[:space:]]+\*%r' "$RUNNER_TEMP/$fn.s"
-            # Only the table may lead to the cases in the cold part.
-            grep -q "<$fn.cold>:" "$RUNNER_TEMP/coldswitch.s"
+          FLAGS="-O2 -fPIE -pie -fno-stack-protector -freorder-blocks-and-partition -Wl,--build-id=none"
+          # With -fipa-ra (the default) GCC sees that no callee touches the registers in
+          # use, saves none, and the cold parts start with no frame either.
+          gcc $FLAGS -fno-ipa-ra -o coldswitch coldswitch.c
+          gcc $FLAGS -o coldswitch_frameless coldswitch.c
+          for f in coldswitch coldswitch_frameless; do
+            objdump -d --no-show-raw-insn $f | tee "$RUNNER_TEMP/$f.s"
+            readelf --debug-dump=frames $f | tee "$RUNNER_TEMP/$f.frames"
+            for fn in cs_bounded cs_guessed; do
+              objdump -d --no-show-raw-insn --disassemble=$fn $f | grep -E 'jmp[[:space:]]+\*%r'
+              grep "<$fn.cold>:" "$RUNNER_TEMP/$f.s"
+            done
+            ./$f abcdefghi || true
           done
-          ./coldswitch abcdefghi || true
-          sha256sum coldswitch
+          # Two entries (the cold parts) start with a CFA of their own.
+          first() { grep -A1 ' FDE ' "$1" | grep -c DW_CFA_def_cfa_offset || true; }
+          test "$(first "$RUNNER_TEMP/coldswitch.frames")" -ge 2
+          test "$(first "$RUNNER_TEMP/coldswitch_frameless.frames")" -eq 0
+          sha256sum coldswitch coldswitch_frameless
       - uses: actions/upload-artifact@v4
         with:
           name: coldswitch-fixture
-          path: tests/live/fixtures/coldswitch/coldswitch
+          path: |
+            tests/live/fixtures/coldswitch/coldswitch
+            tests/live/fixtures/coldswitch/coldswitch_frameless
 
   threaded:
     runs-on: ubuntu-latest
