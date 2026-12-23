@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -27,6 +28,98 @@ BINARY = FIXTURES / "jumptab" / "jumptab"
 LOG = FIXTURES / "jumptab" / "drcov_jumptab.log"
 ARM64 = FIXTURES / "frags" / "libfrags_arm64.so"
 FUNCTIONS = ("unbounded", "folded", "mixed", "masked")
+
+# States measured in ls that kept a table from being read whole, planted one at a time.
+# TABLE and CASES are unbounded's: the table's address and its targets in order.
+_PLANT_PRELUDE = """
+from ghidra.app.cmd.disassemble import DisassembleCommand
+from ghidra.app.cmd.function import CreateFunctionCmd
+from ghidra.program.model.symbol import RefType, SourceType
+listing = program.getListing()
+refs = program.getReferenceManager()
+def func(name):
+    return next(iter(program.getListing().getGlobalFunctions(name)))
+def table(name):
+    ins = listing.getInstructionAt(func(name).getEntryPoint())
+    while str(ins.getMnemonicString()) != "LEA":
+        ins = ins.getNext()
+    lea = ins
+    while str(ins.getMnemonicString()) != "JMP":
+        ins = ins.getNext()
+    base = lea.getAddress().add(lea.getLength() + program.getMemory().getInt(
+        lea.getAddress().add(3)))
+    return ins, base
+def case(name, k):
+    _, base = table(name)
+    return base.add(program.getMemory().getInt(base.add(4 * k)))
+def code_at(at):
+    if listing.getInstructionAt(at) is None:
+        DisassembleCommand(at, None, True).applyTo(program, monitor)
+    assert listing.getInstructionAt(at) is not None, str(at)
+"""
+PLANTS = {
+    # The jump keeps a target from another function's table.
+    "stale_target": """
+jump, _ = table("unbounded")
+other = case("folded", 0)
+code_at(other)
+jump.addOperandReference(0, other, RefType.COMPUTED_JUMP, SourceType.ANALYSIS)
+""",
+    # Code decoded one byte into case 4 (AND AL,imm8), which nothing refers to.
+    "junk_code": """
+at = case("unbounded", 4)
+listing.clearCodeUnits(at, at.add(4), False)
+DisassembleCommand(at.add(1), None, False).applyTo(program, monitor)
+ins = listing.getInstructionAt(at.add(1))
+assert ins is not None and listing.getInstructionAt(at) is None
+for r in list(refs.getReferencesTo(at.add(1))):
+    refs.delete(r)
+""",
+    # Constant propagation "resolved" a register operand into the table.
+    "propagated_reference": """
+_, base = table("unbounded")
+src = func("folded").getEntryPoint()  # MOVZX EAX,byte ptr [RDI]
+refs.addMemoryReference(src, base.add(5), RefType.READ, SourceType.ANALYSIS, 1)
+""",
+    # A function made at a case: a thunk (case 0 is only a jump) and a plain one.
+    "false_functions": """
+for name in ("unbounded", "mixed"):
+    at = case(name, 0)
+    code_at(at)
+    assert CreateFunctionCmd(at).applyTo(program), name
+    assert program.getFunctionManager().getFunctionAt(at) is not None, name
+""",
+    # A target read past another table's end is the jump itself: a merge on the way back.
+    "self_reference": """
+jump, _ = table("unbounded")
+jump.addOperandReference(0, jump.getAddress(), RefType.COMPUTED_JUMP, SourceType.ANALYSIS)
+""",
+    # mixed's bounded switch: case 'a' is POP RBX; JMP c0, of which only the POP is code.
+    "unfinished_case": """
+code_at(case("mixed", 0))
+lea = listing.getInstructionAt(func("mixed").getEntryPoint())
+bounded = max(
+    ins.getAddress()
+    for ins in listing.getInstructions(lea.getAddress(), True)
+    if str(ins.getMnemonicString()) == "LEA"
+    and ins.getAddress() < func("masked").getEntryPoint()
+)
+base = bounded.add(7 + program.getMemory().getInt(bounded.add(3)))
+at = base.add(program.getMemory().getInt(base))
+code_at(at)
+rest = listing.getInstructionAt(at).getFallThrough()
+listing.clearCodeUnits(rest, listing.getInstructionAt(rest).getMaxAddress(), False)
+assert listing.getInstructionAt(listing.getInstructionAt(at).getFallThrough()) is None
+""",
+    # The same function, called from elsewhere: it stays.
+    "called_case": """
+at = case("unbounded", 0)
+code_at(at)
+assert CreateFunctionCmd(at).applyTo(program)
+refs.addMemoryReference(func("folded").getEntryPoint(), at, RefType.UNCONDITIONAL_CALL,
+                        SourceType.USER_DEFINED, 0)
+""",
+}
 
 
 async def _open(rec: Recorder, path: Path) -> None:
@@ -82,6 +175,21 @@ async def _scenario(work: Path) -> dict[str, Any]:
         out["complete_c"] = await _decompiled(rec)
         out["undo_complete"] = await rec.tool("undo")
         out["undo_refs_only"] = await rec.tool("undo")
+        out["planted"] = {}
+        for name, code in PLANTS.items():
+            planted = await rec(
+                "execute", database=rec.database, code=_PLANT_PRELUDE + code, label=name
+            )
+            result = await rec.tool("recover_jump_tables")
+            out["planted"][name] = {
+                "result": result,
+                "code": await _decompiled(rec),
+                "again": await rec.tool("recover_jump_tables"),
+                "functions": await rec.tool("list_functions", filter_pattern="^u0$"),
+            }
+            assert planted["applied"], planted
+            while (await rec.tool("undo"))["step"] != f"MCP: {name}":
+                pass
         out["import"] = await rec.tool("import_coverage", path=str(work / LOG.name), label="run")
         out["covered"] = await rec.tool("recover_jump_tables", label="run", override="never")
         out["no_label"] = await rec.tool("recover_jump_tables", label="nosuch")
@@ -106,6 +214,11 @@ def _rows(result: dict[str, Any]) -> dict[str, list[dict]]:
     for row in _ok(result)["items"]:
         by_function.setdefault(row["function"], []).append(row)
     return by_function
+
+
+def _calls(code: str) -> set[str]:
+    """The case labels, calls and strings of a decompiled switch."""
+    return set(re.findall(r"case \w+|\w+\(\)|\"\w+\"", code))
 
 
 def test_preview_changes_nothing(run):
@@ -199,6 +312,48 @@ def test_coverage_check(run):
     # jumptab 3 c 5: one case of each table ran.
     assert executed["unbounded"] == 1 and executed["folded"] == 1, executed
     assert covered["executed_unreached_count"] == 0, covered
+
+
+@pytest.mark.parametrize(
+    ("name", "note"),
+    [
+        ("stale_target", ""),
+        ("junk_code", "cleared junk code "),
+        ("propagated_reference", ""),
+        ("false_functions", "removed false function "),
+        ("self_reference", ""),
+        ("unfinished_case", ""),
+    ],
+)
+def test_wrong_analysis_does_not_shorten_a_table(run, name, note):
+    planted = run["planted"][name]
+    assert _ok(planted["result"])["skipped"] == 0, planted["result"]
+    rows = _rows(planted["result"])
+    (row,) = rows["unbounded"]
+    assert (row["status"], row["entries"]) == ("applied", 8), row
+    assert row["reason"].startswith(note) and bool(row["reason"]) == bool(note), row
+    (first, *_) = rows["mixed"]
+    assert first["entries"] == 6, first
+    # The switches come out whole. (Not compared as text: creating a function at a case
+    # makes the decompiler infer int instead of undefined4 for mixed's ch, and print
+    # the default as an if before the switch.)
+    for function in ("unbounded", "mixed"):
+        assert _calls(planted["code"][function]) == _calls(run["after"][function]), name
+    assert _ok(planted["again"])["applied"] == 0 and planted["again"]["skipped"] == 0, planted
+
+
+def test_an_unfinished_case_is_finished(run):
+    rows = _rows(run["planted"]["unfinished_case"]["result"])["mixed"]
+    (bounded,) = [r for r in rows if r["length_rule"] == "bound"]
+    assert (bounded["entries"], bounded["disassembled"]) == (10, 10), bounded
+
+
+def test_a_case_that_is_called_keeps_its_function(run):
+    planted = run["planted"]["called_case"]
+    (row,) = _rows(planted["result"])["unbounded"]
+    assert row["status"] == "skipped" and "at the entry of" in row["reason"], row
+    # u0 itself and the thunk made at the case, which takes its name.
+    assert _ok(planted["functions"])["total"] == 2, planted["functions"]
 
 
 def test_unknown_label(run):
