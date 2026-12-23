@@ -48,7 +48,22 @@ HIDDEN KEEP long tj_second(long x) {
     return 2;
 }
 
+// Jumped to by one function only and never called: evidence "frame", since the stack
+// is as at a call. Only its FDE and that tell it from a cold part.
+HIDDEN KEEP long tj_lone(long x) {
+    sink_value = x;
+    return x ^ 0x6789;
+}
+
+HIDDEN KEEP long tj_only(long x) {
+    sink_value = 3;
+    if (x & 4) {
+        return tj_lone(x);
+    }
+    return 3;
+}
+
 int main(int argc, char **argv) {
     (void)argv;
-    return (int)(tj_caller(argc) + tj_guard(argc, 3) + tj_first(argc) + tj_second(argc));
+    return (int)(tj_caller(argc) + tj_guard(argc, 3) + tj_first(argc) + tj_second(argc) + tj_only(argc));
 }

@@ -362,6 +362,8 @@ jobs:
           grep -Eq 'j[a-ln-z][a-z]*[[:space:]]+[0-9a-f]+ <tj_slow>' "$RUNNER_TEMP/tailjump.s"
           test "$(grep -Ec 'j[a-z]+[[:space:]]+[0-9a-f]+ <tj_shared>' "$RUNNER_TEMP/tailjump.s")" -ge 2
           grep -Eq 'j[a-ln-z][a-z]*[[:space:]]+[0-9a-f]+ <cp_split.cold>' "$RUNNER_TEMP/coldpart.s"
+          test "$(grep -Ec '(j[a-z]+|call)[[:space:]]+[0-9a-f]+ <tj_lone>' "$RUNNER_TEMP/tailjump.s")" -eq 1
+          grep -Eq 'j[a-ln-z][a-z]*[[:space:]]+[0-9a-f]+ <tj_lone>' "$RUNNER_TEMP/tailjump.s"
           ./tailjump || true
           ./coldpart || true
           sha256sum tailjump coldpart
@@ -371,6 +373,54 @@ jobs:
           path: |
             tests/live/fixtures/tailjump/tailjump
             tests/live/fixtures/tailjump/coldpart
+
+  coldswitch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build switches with cases in a cold part (gcc -O2)
+        working-directory: tests/live/fixtures/coldswitch
+        run: |
+          set -eux
+          gcc --version | head -1
+          gcc -O2 -fPIE -pie -fno-stack-protector -freorder-blocks-and-partition \
+            -Wl,--build-id=none -o coldswitch coldswitch.c
+          objdump -d -r --no-show-raw-insn coldswitch | tee "$RUNNER_TEMP/coldswitch.s"
+          readelf --debug-dump=frames coldswitch
+          objdump -s -j .rodata coldswitch
+          for fn in cs_bounded cs_guessed; do
+            objdump -d --no-show-raw-insn --disassemble=$fn coldswitch | tee "$RUNNER_TEMP/$fn.s"
+            grep -Eq 'jmp[[:space:]]+\*%r' "$RUNNER_TEMP/$fn.s"
+            # Only the table may lead to the cases in the cold part.
+            grep -q "<$fn.cold>:" "$RUNNER_TEMP/coldswitch.s"
+          done
+          ./coldswitch abcdefghi || true
+          sha256sum coldswitch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coldswitch-fixture
+          path: tests/live/fixtures/coldswitch/coldswitch
+
+  threaded:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build a direct-threaded interpreter (gcc -O2)
+        working-directory: tests/live/fixtures/threaded
+        run: |
+          set -eux
+          gcc --version | head -1
+          gcc -O2 -fPIE -pie -fno-stack-protector -Wl,--build-id=none -o threaded threaded.c
+          objdump -d --no-show-raw-insn --disassemble=th_run threaded | tee "$RUNNER_TEMP/th_run.s"
+          readelf -rW threaded
+          # One dispatch jump per handler, not one shared by all.
+          test "$(grep -Ec 'jmp[[:space:]]+\*' "$RUNNER_TEMP/th_run.s")" -ge 4
+          ./threaded || true
+          sha256sum threaded
+      - uses: actions/upload-artifact@v4
+        with:
+          name: threaded-fixture
+          path: tests/live/fixtures/threaded/threaded
 
   cov:
     runs-on: ubuntu-latest
