@@ -54,6 +54,7 @@ class Rpc:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self.stderr,
+            bufsize=0,  # select() does not see a second message a buffered readline() took
             env=env,
         )
         self.next_id = 1

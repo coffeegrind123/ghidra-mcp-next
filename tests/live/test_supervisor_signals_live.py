@@ -85,6 +85,9 @@ def _edit_then_signal(binary: Path, sig: signal.Signals) -> dict[str, Any]:
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        # request() waits with select(): a buffered readline() would take a second message
+        # with the first, and select() then waits for bytes that are already read.
+        bufsize=0,
         env=env,
         start_new_session=True,
     )
