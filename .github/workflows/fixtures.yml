@@ -397,10 +397,11 @@ jobs:
             done
             ./$f abcdefghi || true
           done
-          # Two entries (the cold parts) start with a CFA of their own.
+          # Entries that start with a CFA of their own: the PLT's, and with frames the
+          # two cold parts.
           first() { grep -A1 ' FDE ' "$1" | grep -c DW_CFA_def_cfa_offset || true; }
-          test "$(first "$RUNNER_TEMP/coldswitch.frames")" -ge 2
-          test "$(first "$RUNNER_TEMP/coldswitch_frameless.frames")" -eq 0
+          test "$(first "$RUNNER_TEMP/coldswitch.frames")" -eq \
+            "$(($(first "$RUNNER_TEMP/coldswitch_frameless.frames") + 2))"
           sha256sum coldswitch coldswitch_frameless
       - uses: actions/upload-artifact@v4
         with:
