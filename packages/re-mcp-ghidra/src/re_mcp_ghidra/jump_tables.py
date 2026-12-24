@@ -4,6 +4,8 @@
 
 """Relative jump tables on x86-64: their shape and their length. Bootstrap-safe.
 
+The types and the reading of lengths also serve AArch64 (:mod:`re_mcp_ghidra.jump_tables_a64`).
+
 LLVM and GCC lower a dense switch in position-independent x86-64 code to a table of
 32-bit offsets from the table itself::
 
@@ -51,7 +53,7 @@ leads to the jump, newest first. Nothing here imports Ghidra.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 ENTRY_SIZE = 4
 # Longest table a bound may describe; a larger N is a range check, not a switch.
@@ -100,7 +102,11 @@ class Insn:
     a constant operand's unsigned value. ``const`` is a constant the instruction
     writes to its destination register (``LEA t, [rip + d]`` gives the address).
     ``edge`` says how control gets from this instruction to the next one on the
-    path: "fall" or "taken".
+    path: "fall" or "taken". The last fields serve AArch64 (jump_tables_a64), whose
+    instructions compute more at once: ``values`` is what each written register gets as
+    a sum of registers and a constant (key None), ``loads`` the (size, signed) of a
+    register loaded from memory, ``exts`` the (size, signed) a source register is
+    extended from, ``cond`` the condition of a CSEL.
     """
 
     address: int
@@ -113,6 +119,10 @@ class Insn:
     writes: frozenset[str] = field(default_factory=frozenset)
     sets_flags: bool = False
     edge: str = "fall"
+    values: dict[str, dict] = field(default_factory=dict)
+    loads: dict[str, tuple[int, bool]] = field(default_factory=dict)
+    exts: dict[str, tuple[int, bool]] = field(default_factory=dict)
+    cond: str = ""
 
     def reg(self, k: int) -> str | None:
         return self.regs[k] if k < len(self.regs) else None
@@ -126,7 +136,11 @@ class Insn:
 
 @dataclass(frozen=True)
 class Shape:
-    """A matched relative table at one jump."""
+    """A matched relative table at one jump.
+
+    On x86-64 the entries count from ``base``. On AArch64 they count from ``origin``
+    (the value of ``origin_reg`` at the sum).
+    """
 
     jump: int
     load: int
@@ -138,10 +152,20 @@ class Shape:
     rule: str
     rule_at: int | None
     cap: int
+    entry_size: int = ENTRY_SIZE
+    signed: bool = True
+    scale: int = 1
+    origin: int | None = None
+    origin_reg: str | None = None
 
     @property
     def table(self) -> int | None:
         return None if self.base is None else self.base + self.disp
+
+    @property
+    def resolved(self) -> bool:
+        """Whether the addresses the table needs are known."""
+        return self.base is not None and (self.origin_reg is None or self.origin is not None)
 
 
 @dataclass(frozen=True)
@@ -162,7 +186,7 @@ def match(path: list[Insn]) -> Shape | NoMatch:
     if jump.mnemonic != "JMP" or x is None:
         return NoMatch(jump.address, "not a jump through a register")
 
-    add_at = _first_writer(path, 1, {x})
+    add_at = first_writer(path, 1, {x})
     if add_at is None:
         return NoMatch(jump.address, "jump register not set on the path")
     add = path[add_at]
@@ -170,7 +194,7 @@ def match(path: list[Insn]) -> Shape | NoMatch:
         return NoMatch(jump.address, f"jump register set by {add.mnemonic}, not ADD reg, reg")
     pair = {x, add.reg(1)}
 
-    load_at = _first_writer(path, add_at + 1, pair)
+    load_at = first_writer(path, add_at + 1, pair)
     if load_at is None:
         return NoMatch(jump.address, "no table load before the ADD")
     load = path[load_at]
@@ -199,7 +223,7 @@ def match(path: list[Insn]) -> Shape | NoMatch:
 
 
 def with_base(shape: Shape, base: int) -> Shape:
-    return Shape(**{**shape.__dict__, "base": base})
+    return replace(shape, base=base)
 
 
 def through_pointer(path: list[Insn]) -> bool:
@@ -210,7 +234,7 @@ def through_pointer(path: list[Insn]) -> bool:
     if jump.mnemonic != "JMP":
         return False
     if jump.mem is None:
-        at = None if jump.reg(0) is None else _first_writer(path, 1, {jump.reg(0)})
+        at = None if jump.reg(0) is None else first_writer(path, 1, {jump.reg(0)})
         if at is None or path[at].mnemonic not in _COPY:
             return False
         load = path[at]
@@ -234,7 +258,7 @@ def label_set(jump: int, pointers: list[tuple[int, int]]) -> Shape:
 
 
 LABELS = "labels"
-EXACT_RULES = frozenset({"bound", "enum_fold", LABELS})
+EXACT_RULES = frozenset({"bound", "enum_fold", "classes", LABELS})
 
 
 def table_length(shape: Shape, next_ref: int | None) -> int:
@@ -242,14 +266,14 @@ def table_length(shape: Shape, next_ref: int | None) -> int:
     if shape.rule in EXACT_RULES and shape.length is not None:
         return shape.length
     cap = shape.cap if shape.length is None else min(shape.cap, shape.length)
-    return guess_length(shape.table, next_ref, cap)
+    return guess_length(shape.table, next_ref, cap, shape.entry_size)
 
 
-def guess_length(table: int, next_ref: int | None, cap: int) -> int:
+def guess_length(table: int, next_ref: int | None, cap: int, size: int = ENTRY_SIZE) -> int:
     """The next_reference rule: whole entries up to *next_ref*, at most *cap*."""
     if next_ref is None or next_ref <= table:
         return cap
-    return max(1, min(cap, (next_ref - table) // ENTRY_SIZE))
+    return max(1, min(cap, (next_ref - table) // size))
 
 
 def accepted(valid: list[bool], rule: str) -> tuple[int, int | None]:
@@ -266,7 +290,7 @@ def accepted(valid: list[bool], rule: str) -> tuple[int, int | None]:
     return len(valid), None
 
 
-def _first_writer(path: list[Insn], start: int, regs: set[str]) -> int | None:
+def first_writer(path: list[Insn], start: int, regs: set[str]) -> int | None:
     for k in range(start, len(path)):
         if path[k].writes & regs:
             return k
@@ -274,13 +298,13 @@ def _first_writer(path: list[Insn], start: int, regs: set[str]) -> int | None:
 
 
 def _base_value(path: list[Insn], start: int, reg: str) -> int | None:
-    at = _first_writer(path, start, {reg})
+    at = first_writer(path, start, {reg})
     if at is None:
         return None
     return path[at].const
 
 
-def _next_flag_setter(path: list[Insn], start: int) -> Insn | None:
+def next_flag_setter(path: list[Insn], start: int) -> Insn | None:
     for k in range(start, len(path)):
         if path[k].sets_flags:
             return path[k]
@@ -337,7 +361,7 @@ def _length(path: list[Insn], start: int, index: str) -> tuple[int | None, str, 
                 return count, "bound", at, cap
             continue
         if m in _FOLD_MOVES and insn.reg(1) is not None:
-            n = _cmp_imm(_next_flag_setter(path, k + 1), insn.reg(1))
+            n = _cmp_imm(next_flag_setter(path, k + 1), insn.reg(1))
             if n is not None and 0 < n <= MAX_BOUNDED:
                 return n, "enum_fold", insn.address, cap
             break
