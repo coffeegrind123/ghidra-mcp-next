@@ -89,6 +89,31 @@ return {
 """
 
 
+# Constant propagation past a noreturn call takes the panic's argument for the next
+# function's and "resolves" its CALL [RAX] to a string (0x6c963c in Rust coreutils ls).
+_FALSE_FUNCTION = """
+from ghidra.program.model.address import AddressSet
+from ghidra.program.model.symbol import RefType, SourceType
+fm = currentProgram.getFunctionManager()
+at = currentProgram.getMemory().getBlock(".dynstr").getStart().add(1)
+unit = currentProgram.getListing().getCodeUnitContaining(at)
+currentProgram.getListing().clearCodeUnits(unit.getMinAddress(), unit.getMaxAddress(), False)
+fm.createFunction(None, at, AddressSet(at), SourceType.DEFAULT)
+site = next(iter(currentProgram.getListing().getGlobalFunctions("gf_after"))).getEntryPoint()
+currentProgram.getReferenceManager().addMemoryReference(
+    site, at, RefType.COMPUTED_CALL, SourceType.ANALYSIS, 0)
+return {"at": str(at), "site": str(site)}
+"""
+_FALSE_LEFT = """
+at = currentProgram.getMemory().getBlock(".dynstr").getStart().add(1)
+refs = currentProgram.getReferenceManager().getReferencesTo(at)
+return {
+    "function": currentProgram.getFunctionManager().getFunctionAt(at) is not None,
+    "calls": sum(1 for r in refs if r.getReferenceType().isCall()),
+}
+"""
+
+
 async def _open(rec: Recorder, path: Path) -> None:
     opened = await rec("open_database", file_path=str(path), run_auto_analysis=True)
     rec.database = opened["database"]
@@ -134,6 +159,10 @@ async def _scenario(work: Path) -> dict[str, Any]:
         out["all"] = await rec.tool("repair_got_flow", verify=True)
         out["all_c"] = {n: await _c(rec, n) for n in ("gf_get", "gf_forward", "gf_pick")}
         out["again"] = await rec.tool("repair_got_flow")
+
+        out["false_plant"] = await _execute(rec, _FALSE_FUNCTION)
+        out["false"] = await rec.tool("repair_got_flow")
+        out["false_left"] = await _execute(rec, _FALSE_LEFT)
 
         await _open(rec, split)
         merged = await _execute(rec, _MERGE)
@@ -270,3 +299,11 @@ def test_a_prototype_on_the_callee_replaces_the_measured_one(run):
 
 def test_x86_64_calls_need_no_prototype(run):
     assert _ok(run["all"])["arguments_set"] == 0, run["all"]
+
+
+def test_function_on_data_is_removed(run):
+    r = _ok(run["false"])
+    (row,) = [i for i in r["items"] if i["change"] == "false_function"]
+    assert (row["status"], row["target"]) == ("applied", _hex(run["false_plant"]["at"])), row
+    assert r["false_functions"] == 1 and _ok(run["all"])["false_functions"] == 0, r
+    assert run["false_left"] == {"function": False, "calls": 0}, run["false_left"]

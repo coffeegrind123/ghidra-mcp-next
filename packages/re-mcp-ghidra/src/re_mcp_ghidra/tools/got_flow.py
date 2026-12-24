@@ -34,7 +34,9 @@ class GotFlowRow(BaseModel):
 
     address: str = Field(description="The call or jump (hex).")
     function: str = Field(description="Function containing it.")
-    change: str = Field(description="noreturn_call, tail_call, new_function or switch_override.")
+    change: str = Field(
+        description="noreturn_call, tail_call, new_function, false_function or switch_override."
+    )
     target: str = Field(description="Where the slot points, or the new function (hex).")
     status: str = Field(description="applied or skipped.")
     reason: str = Field(default="", description="Why skipped.")
@@ -47,6 +49,9 @@ class RepairGotFlowResult(BaseModel):
     new_functions: int = Field(
         description="Functions created at slot targets, or after a noreturn call where an "
         "unwind table starts one."
+    )
+    false_functions: int = Field(
+        description="Functions analysis had put on data, removed with the calls to them."
     )
     switch_overrides: int = Field(description="With verify: overrides written.")
     overrides_moved: int = Field(
@@ -482,8 +487,11 @@ def _repair(program, scope, verify: bool) -> dict:
             CreateFunctionCmd.fixupFunctionBody(program, func, job_monitor())
             moved += _move_overrides(program, func)
 
+    removed = _remove_functions_on_data(program, view)
+    rows += removed
     out = {
         **counts,
+        "false_functions": len(removed),
         "arguments_set": _set_arguments(program, view),
         "noreturn_marked": marked,
         "skipped": sum(1 for r in rows if r["status"] == "skipped"),
@@ -510,6 +518,48 @@ def _repair(program, scope, verify: bool) -> dict:
         spliced_after=sum(1 for v in after.values() if v),
     )
     return out
+
+
+def _remove_functions_on_data(program, view) -> list[dict]:
+    """Remove functions on data that calls in *view* only seem to lead to; one row each.
+
+    Constant propagation that runs on past a call to a noreturn function carries that
+    call's arguments into the next function: ``LEA RDI,[location]; CALL [panic]`` and
+    then ``MOV RAX,RDI; CALL [RAX]`` "calls" the file name the location starts with.
+    The calls are real, so only their references go.
+    """
+    from ghidra.program.model.symbol import RefType, SourceType  # noqa: PLC0415
+
+    fm = program.getFunctionManager()
+    memory = program.getMemory()
+    listing = program.getListing()
+    rm = program.getReferenceManager()
+    rows = []
+    for func in list(fm.getFunctions(True)):
+        entry = func.getEntryPoint()
+        block = memory.getBlock(entry)
+        # Not initialized: the EXTERNAL block, which holds imports.
+        if block is None or block.isExecute() or not block.isInitialized():
+            continue
+        if func.getSymbol().getSource() != SourceType.DEFAULT or func.isThunk():
+            continue
+        if listing.getInstructionAt(entry) is not None:
+            continue
+        flows = [r for r in rm.getReferencesTo(entry) if r.getReferenceType().isFlow()]
+        guessed = all(
+            r.getReferenceType() == RefType.COMPUTED_CALL and r.getSource() == SourceType.ANALYSIS
+            for r in flows
+        )
+        if not flows or not guessed or not any(view.contains(r.getFromAddress()) for r in flows):
+            continue
+        site = listing.getInstructionAt(flows[0].getFromAddress())
+        if site is None:
+            continue
+        rows.append(_row(program, site, "false_function", int(entry.getOffset()), "applied"))
+        for ref in flows:
+            rm.delete(ref)
+        fm.removeFunction(entry)
+    return rows
 
 
 def _set_arguments(program, view) -> int:
@@ -617,8 +667,9 @@ def register(mcp: FastMCP) -> None:
         call [slot] / jmp [slot] (x86-64), adrp; ldr; blr / br (AArch64). Marks
         noreturn the functions whose every path ends in a trap or a noreturn
         call, overrides calls to noreturn functions so they stop, makes jumps
-        through a read-only slot tail calls, and creates a function at a slot
-        target inside another body or in none. On AArch64 a repaired call to a
+        through a read-only slot tail calls, creates a function at a slot target
+        inside another body or in none, and removes functions that analysis,
+        running on past such calls, put on data. On AArch64 a repaired call to a
         function without a prototype gets a call-site one with the callee's own
         arguments; set_function_prototype on the callee replaces it. One undo
         step; a second run changes nothing. Returns counts and the skipped sites
