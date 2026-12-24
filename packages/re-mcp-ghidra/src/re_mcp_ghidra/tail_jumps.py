@@ -13,8 +13,11 @@ jump can also have pulled a whole function into the caller's body.
 The unwind table settles most of it: each FDE covers one function, so a jump to the
 start of another FDE leaves the function. Except that GCC gives a function's
 outlined cold part (``foo.cold``) an FDE of its own, reached by the same kind of
-jump. Nothing but its one parent refers to a cold part, so the target also has to be
-called, have its address taken, or be jumped to from two or more functions.
+jump. A cold part starts inside its parent's frame, a function with the stack as a
+call leaves it, and a tail call jumps with the stack back in that state
+(:class:`re_mcp_ghidra.eh_frame.Frames`). A target the stack says nothing against has
+to be called, have its address taken, be jumped to from two or more functions, or not
+look like the cold part of a function without a frame.
 design.md "Direct tail jumps" has the measurements.
 """
 
@@ -32,6 +35,7 @@ class Evidence(StrEnum):
     CALLED = "called"
     ADDRESS_TAKEN = "address_taken"
     SHARED = "shared"  # jumped to from two or more functions
+    STACK = "stack"  # one function jumps to it, with the stack as at a call
     NONE = "none"
 
 
@@ -54,6 +58,7 @@ class Jump:
     own_start: int | None
     function: int
     evidence: Evidence
+    framed: bool  # the target's FDE starts inside a frame
     overridden: bool  # carries flow override CALL_RETURN
     other_override: bool  # carries another flow override
 
@@ -70,14 +75,20 @@ def covering(starts: Sequence[int], address: int) -> int | None:
     return starts[i - 1] if i else None
 
 
-def evidence(calls: int, address_taken: bool, jump_owners: set[int]) -> Evidence:
-    """*jump_owners*: starts of the FDEs, other than its own, that jump to it."""
+def evidence(
+    calls: int, address_taken: bool, jump_owners: set[int], *, stack: bool = False
+) -> Evidence:
+    """*jump_owners*: starts of the FDEs, other than its own, that jump to it. *stack*: the
+    stack is as at a call there and at those jumps, and it does not look like a cold part.
+    """
     if calls:
         return Evidence.CALLED
     if address_taken:
         return Evidence.ADDRESS_TAKEN
     if len(jump_owners) >= 2:
         return Evidence.SHARED
+    if jump_owners and stack:
+        return Evidence.STACK
     return Evidence.NONE
 
 
@@ -90,6 +101,8 @@ def classify(jump: Jump) -> Verdict:
         return Verdict(Action.DONE)
     if jump.other_override:
         return Verdict(Action.SKIP, "the jump has another flow override")
+    if jump.framed:
+        return Verdict(Action.SKIP, "the target starts inside a frame: a cold part")
     if jump.evidence is Evidence.NONE:
         return Verdict(Action.SKIP, "only this function refers to the target: may be its cold part")
     return Verdict(Action.TAIL_CALL)

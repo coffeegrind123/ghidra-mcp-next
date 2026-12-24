@@ -29,6 +29,7 @@ def jump(**kw) -> Jump:
         "own_start": HOST,
         "function": HOST,
         "evidence": Evidence.CALLED,
+        "framed": False,
         "overridden": False,
         "other_override": False,
     }
@@ -45,6 +46,18 @@ def test_target_only_its_parent_reaches_may_be_a_cold_part():
     v = classify(jump(evidence=Evidence.NONE))
     assert v.action is Action.SKIP
     assert "cold" in v.reason
+
+
+def test_target_with_the_stack_of_a_call_is_a_function():
+    # ls 0x67be95: pop r15; jmp, the only reference to its target.
+    assert classify(jump(evidence=Evidence.STACK)).action is Action.TAIL_CALL
+
+
+@pytest.mark.parametrize("ev", list(Evidence))
+def test_target_inside_a_frame_is_a_cold_part_whatever_refers_to_it(ev):
+    v = classify(jump(evidence=ev, framed=True))
+    assert v.action is Action.SKIP
+    assert "cold part" in v.reason
 
 
 def test_loop_to_the_functions_own_start():
@@ -86,6 +99,13 @@ def test_jump_no_unwind_entry_covers():
 )
 def test_evidence(calls, taken, owners, want):
     assert evidence(calls, taken, owners) is want
+
+
+def test_stack_evidence_needs_a_jump_and_yields_to_the_others():
+    assert evidence(0, False, {HOST}, stack=True) is Evidence.STACK
+    assert evidence(0, False, set(), stack=True) is Evidence.NONE
+    assert evidence(1, False, {HOST}, stack=True) is Evidence.CALLED
+    assert evidence(0, False, {HOST, 0x401000}, stack=True) is Evidence.SHARED
 
 
 def test_covering():

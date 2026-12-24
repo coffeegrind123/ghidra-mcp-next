@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 """repair_tail_jumps on fixtures/tailjump: clang -Os folds tail calls into conditional
-jumps (tj_guard -> tj_slow; tj_first, tj_second -> tj_shared), which Ghidra leaves as
-jumps, and gcc -O2 gives a function's cold part an unwind entry of its own.
+jumps (tj_guard -> tj_slow; tj_first, tj_second -> tj_shared; tj_only -> tj_lone), which
+Ghidra leaves as jumps, and gcc -O2 gives a function's cold part an unwind entry of its own.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from tests.live.test_ghidra_live import GHIDRA, Recorder, pytestmark  # noqa: F4
 FIXTURES = Path(__file__).with_name("fixtures") / "tailjump"
 SLOW = "0x1234"  # only in tj_slow
 SHARED = "0x5678"  # only in tj_shared
+LONE = "0x6789"  # only in tj_lone, which nothing but tj_only refers to
 COLD = "0x4321"  # only in cp_split's cold part
 
 # Merge tj_slow into tj_guard's body, as a followed jump does.
@@ -38,6 +39,24 @@ entry = gone.getEntryPoint()
 fm.removeFunction(entry)
 CreateFunctionCmd.fixupFunctionBody(currentProgram, host, TaskMonitor.DUMMY)
 return {"entry": str(entry), "absorbed": host.getBody().contains(entry)}
+"""
+
+
+# A flow reference to cs_guessed's cold part from jumps in two functions.
+_JUMP_TO_COLD = """
+from ghidra.program.model.symbol import RefType, SourceType
+fm = currentProgram.getFunctionManager()
+listing = currentProgram.getListing()
+cold = next(iter(currentProgram.getSymbolTable().getSymbols("cs_guessed.cold"))).getAddress()
+sources = []
+for name in ("cs_guessed", "cs_bounded"):
+    func = next(iter(listing.getGlobalFunctions(name)))
+    jump = next(i for i in listing.getInstructions(func.getBody(), True)
+                if i.getFlowType().isJump() and i.getFlowType().isConditional())
+    ref = currentProgram.getReferenceManager().addMemoryReference(
+        jump.getAddress(), cold, RefType.CONDITIONAL_JUMP, SourceType.USER_DEFINED, 0)
+    sources.append(str(jump.getAddress()))
+return {"cold": str(cold), "sources": sources}
 """
 
 
@@ -57,9 +76,10 @@ async def _scenario(work: Path) -> dict[str, Any]:
     env = {**os.environ, "GHIDRA_INSTALL_DIR": GHIDRA}
     for name in ("tailjump", "coldpart"):
         shutil.copy(FIXTURES / name, work / name)
+    shutil.copy(FIXTURES.parent / "coldswitch" / "coldswitch", work / "coldswitch")
     merged = work / "tailjump_merged"
     shutil.copy(FIXTURES / "tailjump", merged)
-    names = ("tj_guard", "tj_first", "tj_second")
+    names = ("tj_guard", "tj_first", "tj_second", "tj_only")
     out: dict[str, Any] = {}
     async with Client(StdioTransport(str(supervisor), [], env=env), timeout=900) as client:
         rec = Recorder(client)
@@ -82,6 +102,12 @@ async def _scenario(work: Path) -> dict[str, Any]:
         out["cold_before"] = await _c(rec, "cp_split")
         out["cold"] = await rec.tool("repair_tail_jumps")
         out["cold_c"] = await _c(rec, "cp_split")
+
+        # Its cold part starts inside cs_bounded's frame. A planted jump from there makes
+        # it a target of two functions, which would pass for a shared function.
+        await _open(rec, work / "coldswitch")
+        out["framed_plant"] = await rec("execute", database=rec.database, code=_JUMP_TO_COLD)
+        out["framed"] = await rec.tool("repair_tail_jumps")
     return out
 
 
@@ -116,12 +142,15 @@ def test_undo_restores(run):
 
 def test_whole_program(run):
     r = _ok(run["all"])
-    assert r["unwind_starts"] > 0 and r["conditional"] == 3, r
-    assert r["spliced_before"] >= 3 and r["spliced_after"] == 0, r
+    assert r["unwind_starts"] > 0 and r["conditional"] == 4, r
+    assert r["spliced_before"] >= 4 and r["spliced_after"] == 0, r
     assert r["still_failing"] == [], r
     evidence = {i["function"]: i["evidence"] for i in r["items"] if i["status"] == "applied"}
     assert evidence["tj_guard"] == "called", r
     assert evidence["tj_first"] == evidence["tj_second"] == "shared", r
+    assert evidence["tj_only"] == "stack", r
+    assert LONE in run["before"]["tj_only"] and LONE not in run["all_c"]["tj_only"], run
+    assert "tj_lone(" in run["all_c"]["tj_only"], run["all_c"]
     for name in ("tj_first", "tj_second"):
         assert "tj_shared(" in run["all_c"][name] and SHARED not in run["all_c"][name]
 
@@ -129,7 +158,7 @@ def test_whole_program(run):
 def test_second_run_changes_nothing(run):
     again = _ok(run["again"])
     assert again["tail_calls"] == again["new_functions"] == 0, again
-    assert again["already"] >= 3, again
+    assert again["already"] >= 4, again
 
 
 def test_function_merged_into_its_caller(run):
@@ -147,3 +176,12 @@ def test_cold_part_stays_in_its_function(run):
     assert cold["tail_calls"] == cold["new_functions"] == 0, cold
     assert COLD in run["cold_before"], run["cold_before"]
     assert run["cold_c"] == run["cold_before"]
+
+
+def test_target_inside_a_frame_is_never_a_tail_call(run):
+    plant = _ok(run["framed_plant"])["result"]
+    framed = _ok(run["framed"])
+    rows = [i for i in framed["items"] if i["target"] == "0x" + plant["cold"].lstrip("0").upper()]
+    assert len(rows) == 2, framed
+    assert {(r["status"], r["evidence"]) for r in rows} == {("skipped", "shared")}, rows
+    assert all("inside a frame" in r["reason"] for r in rows), rows

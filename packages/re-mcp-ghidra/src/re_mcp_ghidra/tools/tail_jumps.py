@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from re_mcp_ghidra import cancel
 from re_mcp_ghidra.cancel import job_monitor
+from re_mcp_ghidra.eh_frame import Frames
 from re_mcp_ghidra.got_flow import unwind_entry
 from re_mcp_ghidra.helpers import ANNO_MUTATE, format_address, resolve_function
 from re_mcp_ghidra.session import session
@@ -28,6 +29,7 @@ from re_mcp_ghidra.tools.got_flow import (
     _new_function,
     _switch_overrides,
 )
+from re_mcp_ghidra.tools.switches import _unwind_frames
 
 _NO_UNWIND = "No .eh_frame function starts in this program: nothing to check jumps against."
 
@@ -40,7 +42,7 @@ class TailJumpRow(BaseModel):
     change: str = Field(description="tail_call, new_function or switch_override.")
     target: str = Field(description="Where the jump goes, or the new function (hex).")
     evidence: str = Field(
-        default="", description="called, address_taken, shared (several functions) or none."
+        default="", description="called, address_taken, shared (several functions), stack or none."
     )
     status: str = Field(description="applied or skipped.")
     reason: str = Field(default="", description="Why skipped.")
@@ -100,13 +102,14 @@ def _own_flow(ins):
     return ins.getPrototype().getFlowType(ins.getInstructionContext())
 
 
-def _read_start(program, starts: list[int], start: int) -> tuple[Evidence, list]:
+def _read_start(program, starts: list[int], frames: Frames, start: int) -> tuple[Evidence, list]:
     """(what says *start* is a function, the direct jumps to it)."""
     listing = program.getListing()
     mem = program.getMemory()
     calls = 0
     taken = False
     owners: set[int] = set()
+    stack = frames.as_called(start) and not frames.maybe_cold(start)
     jumps = []
     for ref in program.getReferenceManager().getReferencesTo(_addr(program, start)):
         src = ref.getFromAddress()
@@ -127,9 +130,10 @@ def _read_start(program, starts: list[int], start: int) -> tuple[Evidence, list]
             owner = covering(starts, int(src.getOffset()))
             if owner is not None and owner != start:
                 owners.add(owner)
+                stack = stack and frames.as_called(int(src.getOffset()))
             if not flow.isComputed():
                 jumps.append(ins)
-    return evidence(calls, taken, owners), jumps
+    return evidence(calls, taken, owners, stack=stack), jumps
 
 
 def _targets(program, starts: list[int], scope) -> list[int]:
@@ -166,6 +170,7 @@ def _repair(program, scope, verify: bool) -> dict:
     fm = program.getFunctionManager()
     listing = program.getListing()
     starts = _unwind_starts(program)
+    frames = _unwind_frames(program)
     rows: list[dict] = []
     already = 0
     work = []
@@ -174,10 +179,16 @@ def _repair(program, scope, verify: bool) -> dict:
     for start in _targets(program, starts, scope):
         cancel.check()
         entry = _addr(program, start)
-        ev, jumps = _read_start(program, starts, start)
+        ev, jumps = _read_start(program, starts, frames, start)
         host = fm.getFunctionContaining(entry)
         merged = host is not None and fm.getFunctionAt(entry) is None
-        if merged and ev is not Evidence.NONE and listing.getInstructionAt(entry) is not None:
+        framed = frames.framed(start)
+        if (
+            merged
+            and not framed
+            and ev is not Evidence.NONE
+            and listing.getInstructionAt(entry) is not None
+        ):
             missing[start] = ev
         for ins in jumps:
             source = ins.getAddress()
@@ -191,6 +202,7 @@ def _repair(program, scope, verify: bool) -> dict:
                     own_start=covering(starts, int(source.getOffset())),
                     function=int(func.getEntryPoint().getOffset()),
                     evidence=ev,
+                    framed=framed,
                     overridden=override == FlowOverride.CALL_RETURN,
                     other_override=override not in (FlowOverride.NONE, FlowOverride.CALL_RETURN),
                 )
@@ -301,13 +313,13 @@ def register(mcp: FastMCP) -> None:
         Use when a function's C contains another function's code and its listing
         has jcc or jmp to that function, or when a called address lies inside
         another function's body (ELF with .eh_frame; run repair_got_flow for
-        jumps through GOT slots). A target must start an unwind entry and be
-        called, have its address taken, or be jumped to from several functions;
-        a target only one function refers to may be its cold part and is
-        skipped. Creates the missing functions. A callee without a prototype
-        shows no arguments at the new call until it gets one. One undo step; a
-        second run changes nothing. Returns counts and the skipped jumps and new
-        functions.
+        jumps through GOT slots). A target must start an unwind entry whose
+        stack state is that of a call, and be called, have its address taken, or
+        be jumped to. A function's cold part starts inside its frame, or
+        unaligned, and is skipped. Creates the missing functions. A callee
+        without a prototype shows no arguments at the new call until it gets one.
+        One undo step; a second run changes nothing. Returns counts and the
+        skipped jumps and new functions.
         """
         program = session.program
         scope = resolve_function(function) if function else None
