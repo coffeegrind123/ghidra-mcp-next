@@ -46,7 +46,7 @@ signature and documentation.
 | `mark_capabilities` |  | Bookmark every capa match (type Info) so it shows in Ghidra's bookmark view. |
 | `mark_trap_functions` |  | Mark find_trap_functions' results noreturn, in one undo step. |
 | `reanalyze_range` |  | Disassemble from start_address to end_address, then rerun auto-analysis. |
-| `recover_jump_tables` |  | Recover x86-64 relative jump tables Ghidra missed or left short. |
+| `recover_jump_tables` |  | Recover x86-64 jump tables and computed gotos Ghidra missed or left short. |
 | `repair_got_flow` |  | Repair calls and tail calls through GOT slots in code built without a PLT. |
 | `repair_tail_jumps` |  | Make direct jumps to other functions tail calls, using the unwind table. |
 | `run_auto_analysis` |  | Run Ghidra's auto-analysis again on the open program, and wait. |

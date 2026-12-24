@@ -885,8 +885,8 @@ pure (`re_mcp_ghidra.tail_jumps`, `tests/test_tail_jumps_pure.py`); the Ghidra s
 - Both tools together (this one, then recover_jump_tables, 75 s), whole program: spliced
   321 -> 37, failing the same 4. The 37: false entries in assembly, 11 tables
   recover_jump_tables skips with a reason, and skipped jumps whose target another
-  function's body holds (0x271860 -> 0x271540). The FDE's first CFA instructions could
-  settle the last kind (a cold part starts with its parent's frame); not measured.
+  function's body holds (0x271860 -> 0x271540). The FDE's first CFA instructions settle
+  the last kind: "Cold parts and stack states" below.
 - A callee without a prototype prints no arguments at the new call
   (`FUN_0022f4c0()`): registers that only pass through do not count as arguments to the
   decompiler. Decompiler Parameter ID on the callee gives
@@ -962,8 +962,80 @@ tail calls, so repair_got_flow runs again after it; then spliced 37 -> 29. The o
 skipped, 0x69241b, is in code reached only through a table of absolute pointers in
 .data.rel.ro (`JMP RAX` at 0x691e0b, loaded by a MOV), which is another shape.
 
-Known limit: a guessed GCC table with a case in `foo.cold` ends there, the cold part
-having its own FDE. None on ls (LLVM), so not measured; the reason names the entry.
+A GCC table with a case in `foo.cold` leaves the entry too: next section.
+
+### Cold parts and stack states
+
+Measured 2026-12-24 (GNU objdump/readelf and 12.2). `eh_frame.Frames` runs the call frame
+instructions of each FDE, so the stack state (CFA and saved registers) is known at every
+address; 327,658 row starts of ls, libc, libstdc++ and python3.11 agree with
+`readelf --debug-dump=frames-interp`. ls takes 1.2 s.
+
+- Direct jumps to the start of another FDE, by the CFA at the jump and at the target: in
+  ls, libc, libstdc++, libtsan and a part of node (GCC 8, 10, 12; LLVM) the two always
+  agree. Every target that is also called has the CFA of a call (rsp+8). Of 412 cold
+  parts known by symbol 407 have their parent's frame; the 5 others have a parent
+  without one.
+- So `framed` (the entry starts with another CFA than most entries do) proves a cold part.
+  For a parent without a frame only alignment is left: where most entries are 16-byte
+  aligned, an unaligned one is suspect (`maybe_cold`; 4 of those 5, and one real function
+  in node). In ls 13 % are aligned (opt-level s), so there it says nothing.
+- repair_tail_jumps: a framed target is never a tail call, even with two functions
+  jumping to it. A target nothing else speaks for is one (evidence `stack`) when it and
+  the jumps to it have the stack of a call and it is not `maybe_cold`. ls: 47 more tail
+  calls and 44 functions; 4 jumps skipped instead of 51, all four framed.
+- recover_jump_tables: a target in another entry is a case when one of the two entries is
+  `maybe_cold` and the state at the target equals that at the jump, saved registers
+  included (`one_function`). libc has 14 bounded tables with such cases. fnmatch's two
+  unbounded ones come out exactly: 13 entries (0x1eb070), and 5 (0x1e8328), where the
+  next word leads to state rsp+288 from a jump at rsp+400. Of 20 words after the end of
+  a bounded libc table none passes.
+- Ghidra makes functions of cold parts (from symbols, or 12.2 from the unwind table).
+  `_false_function` removes one that holds a case, `foo.cold` by name also when foo has
+  no frame and the cold part happens to be aligned. `_overrun` handles a body that ran
+  into the cold part from another function (libc: past a call to abort): the entry is
+  cut out of it.
+- Limit: a guessed table of a function without a frame, stripped, whose cold part happens
+  to be 16-byte aligned, still ends at its first cold case; the reason names the entry.
+
+Correction: the bounded libc tables were not lost before (the plan said so). Ghidra had
+made no functions of those cold parts, and exact lengths do not look at the entry. The old
+code lost 0x1eb070, and guessed tables in fixture coldswitch.
+
+GCC's `-fipa-ra` (default) is why coldswitch is built twice: it lets the functions keep
+values in registers their callees are known not to touch, so they have no frame at all.
+
+### Computed goto
+
+0x691e0b in ls (0x69241b is in its code) is not a table of absolute pointers, as earlier
+handoffs say. It is direct threading: `MOV RAX,[RBX]; JMP RAX` 94 times in one regex
+matcher, RBX pointing into a program whose instructions hold handler addresses. Nothing at
+the jump names a table. The labels are in the static array the program is prepared from:
+of ls's relocated pointers 17,043 lead to the start of an FDE and 85 into the middle of
+one, all into this function; rustup and bash have none.
+
+- Rule `labels`: a jump through a pointer loaded without an index goes to every data
+  pointer into its own FDE at the same stack state. The state keeps a virtual tail call
+  out (its frame is popped). Exact: all labels or none. Without RELATIVE relocations
+  (not PIC) every aligned data word is looked at; that branch has no sample yet.
+- The function's body grows from 982 to 22,293 bytes, and 0x69241b is recovered.
+- One override per function. With one on each of the 94 jumps (84 labels each) the
+  function, which decompiled before, times out after 240 s. With one the C is a switch
+  over all handlers, each ending in an indirect call for the next dispatch.
+
+### Both, on whole programs
+
+| | before | after |
+|---|---|---|
+| ls: failing functions | 1 (0x6c963c) | 1 (the same) |
+| ls: spliced functions / foreign blocks | 29 / 912 | 15 / 86 |
+| libc after all three tools: failing | 2 | 2 (the same) |
+| libc after all three tools: spliced | 76 / 2,204 | 62 / 2,088 |
+
+"Before" is ea7661e. No byte that was code is lost, second runs change nothing. The two
+failing in libc (0x26e880, 0x26e8a0, the `_chk` entries of a memmove) decompiled before
+repair_tail_jumps made functions of the address-taken entries they fall into: "Bad partial
+clone", in the old code as well.
 
 ## Bitfields (add_struct_member "base:bits")
 
