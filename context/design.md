@@ -845,10 +845,52 @@ the GOT only for functions another unit defines).
   not a GOT site; `verify` writes such overrides only in functions the repair
   changed). A second run changes nothing (9,333 sites already done, 53 s).
 - Not done: the listing fallthrough after an overridden noreturn call stays (the
-  decompiler and body fixups do not need it cleared). On AArch64 the register that
-  held the target shows as an extra argument (`gf_index_fail(gf_index_fail,
-  param_3)`) until the callee has a prototype: the override turns CALLIND into CALL
-  and the register stays live.
+  decompiler and body fixups do not need it cleared).
+
+### Arguments of repaired AArch64 calls
+
+Measured 2026-12-24 on 12.2. `adrp x8; ldr x8,[x8,#slot]; blr x8` with a target override
+is a CALL to the decompiler: nothing consumes x8 any more, so it counts as an argument
+(`gf_index_fail(PTR_gf_index_fail, param_3)`; x8 passes the address of a returned struct,
+tail calls load into the next free of x0-x7), and a register that only passes through is
+left out. Scored on Lua 5.4.7 (`-fno-plt`, clang 22 and gcc 15, exported internals;
+fixtures.yml job arm64noplt) against its DWARF: argument count per call.
+
+| gcc 15 build, 520 repaired calls | repaired right | other calls that changed |
+|---|---|---|
+| override alone | 225 | |
+| Decompiler Parameter ID per callee | 289 | 419 broken, 200 fixed |
+| callee prototypes read first, committed together | 242 | 144 broken, 124 fixed |
+| call-site prototype from the call's own arguments less the target | 359 | 1 broken, 132 fixed (all) |
+| call-site prototype from the callee's own parameters | 505 | 7 broken, 281 fixed (all) |
+
+- Why nothing on the callee works: a committed prototype makes the function's parameters
+  locked inputs, and they then count as arguments to every call inside it. Parameter ID on
+  top commits a variadic callee (its prologue saves x0-x7) with 8 parameters, and every
+  function decompiled after it inherits them.
+- The decompiler's own count, read before anything is committed, is right for 681 of 721
+  functions. `call_prototypes.measure` writes it at the call. A callee with all eight
+  registers is variadic: there the call's own count less the target is used.
+- The override needs `setNoReturn` for a noreturn callee: without it the flow runs on into
+  the next function (total calls went up by a quarter).
+- A call-site prototype outranks the callee's. So ours are remembered (property map, call
+  address -> override label; the label holds a hash of the prototype, and neither a comment
+  nor a name survives) and dropped when set_function_prototype types the callee, or by the
+  next run when anything else did.
+- clang build: 295 of 321 right. uutils has 221 such sites, all PLT stubs through x17, and
+  shows no extra argument.
+- Marking the slot constant instead lets the decompiler resolve the CALLIND, with the right
+  arguments, but after the flow: no noreturn, and `(*(code *)PTR_f)(...)`.
+
+### Functions on data
+
+0x6c963c in ls ("No pcode could be generated") is the string "library/std/src/thread/local.rs"
+in .rodata. `LEA RDI,[location]; CALL [panic]` ends a function; constant propagation, not
+knowing that the call does not return, went on into the next one, whose `MOV RAX,RDI; CALL
+[RAX]` then "called" the location's first field. Ghidra made two such functions (0x6c7066 too)
+in the first analysis, before any of our tools. repair_got_flow removes a function in
+initialized non-executable memory, automatically named, with no instruction at its entry,
+that only guessed COMPUTED_CALLs lead to, and those references. ls: failing 1 -> 0.
 
 ## Direct tail jumps (repair_tail_jumps)
 
@@ -1023,6 +1065,44 @@ one, all into this function; rustup and bash have none.
   function, which decompiled before, times out after 240 s. With one the C is a switch
   over all handlers, each ending in an indirect call for the next dispatch.
 
+### AArch64 tables
+
+Measured 2026-12-24 on uutils coreutils 0.13 (rustc 1.89, LLVM 20), Debian glibc 2.36,
+libstdc++, bash and python3.11 (GCC 12). Rules: `jump_tables_a64`, fixtures jumptab (clang
+and gcc), steptab and threaded, all `_arm64`.
+
+- Entries are 1, 2 or 4 bytes and count from a code address of their own, right after the
+  jump or near it. LLVM: `ADR b; LDRB/LDRH x,[t,i]; ADD b,b,x,LSL #2`, unsigned. GCC:
+  `ADD x,b,x,SXTB/SXTH #2`, signed. 4-byte entries come from LDRSW, unscaled.
+- Two thirds of uutils' tables have no bounds check. The next address the code forms gave
+  the known length for 43 of 48 bounded ones, 1-2 too long for 5 (padding); GCC's 8-byte
+  alignment makes that common. Padding is zeros, which lead to the base: a case already
+  in LLVM's code, dropped for GCC (`padding`).
+- "Stop at the first bad entry" is weak: a byte times 4 nearly always leads into the same
+  function. So the next address matters, and it is read from the bytes of all code
+  (`addresses`; 0.7 s for uutils), since ADRP and ADD hold it in two halves, Ghidra puts no
+  reference on many, and the next table's own code may not be disassembled yet.
+- vfprintf's tables are two-level (`LDRB class,[t1,c]; LDRSW off,[t2,class,LSL #2]`), with
+  the base in a register set far away or on the stack: rule `classes`, largest class + 1.
+  Constant propagation follows the stack slot.
+- `LDR x,[t,i,LSL #3]; BR x` is a computed goto with an index: the run of label pointers
+  that starts at t. Without PIE no relocation marks the pointers (steptab).
+- lld and GNU ld can put .rodata into the segment of .text; Ghidra then calls the block
+  executable. A block without unwind entries is not code (`_holds_code`).
+- glibc's memset reads entries relative to themselves; Ghidra resolves that one.
+- GNU as refuses a table entry between .text.unlikely and .text on AArch64, so GCC tables
+  have no cold cases there.
+
+| | uutils | glibc |
+|---|---|---|
+| table jumps, unresolved before | 71 of 150 | 17 of 68 |
+| applied / skipped | 97 / 0 | 19 / 0 |
+| failing functions with tables | 15 -> 0 | 0 |
+| code | +152,204 bytes, none lost | +4,612 bytes, none lost |
+
+Second runs change nothing; every known length matches. x86-64 ls gives the same
+references, bodies and overrides as c6e46bd.
+
 ### Both, on whole programs
 
 | | before | after |
@@ -1034,8 +1114,17 @@ one, all into this function; rustup and bash have none.
 
 "Before" is ea7661e. No byte that was code is lost, second runs change nothing. The two
 failing in libc (0x26e880, 0x26e8a0, the `_chk` entries of a memmove) decompiled before
-repair_tail_jumps made functions of the address-taken entries they fall into: "Bad partial
-clone", in the old code as well.
+repair_tail_jumps: "Bad partial clone", in the old code as well.
+
+Correction: not because memmove was split at its address-taken entries. Without those
+functions they fail just the same. It is the `JB __chk_fail` made a tail call. A conditional
+CALL_RETURN to a noreturn function makes the decompiler (`Funcdata::stageJumpTable`) lose
+the BRANCHIND of any table it has to recover in that function; a switch override does not
+help, and with a callee that returns there is no trouble. Reproduced on two ls functions by
+marking their callees noreturn, and on fixture jumptab_arm64. The table can lie outside the
+body (__memmove_chk falls into memmove), so repair_tail_jumps decompiles the callers of such
+jumps (43 in libc, none in ls) and leaves the jump alone where it is to blame. libc: failing
+2 -> 0.
 
 ## Bitfields (add_struct_member "base:bits")
 
