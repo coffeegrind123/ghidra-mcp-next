@@ -39,6 +39,12 @@ The compiler gives each function one unwind entry, and a table leads only into i
 own function, so the caller also ends a table at the first target outside the jump's
 entry (:mod:`re_mcp_ghidra.eh_frame`).
 
+A computed goto (``goto *op->code`` in a threaded interpreter) has no table at the
+jump, only a pointer loaded from memory: ``MOV RAX,[RBX]; JMP RAX``. It can go to every
+label whose address the function takes, and those are the pointers in data that lead
+into the middle of its unwind entry. The caller finds them (:func:`through_pointer`,
+:func:`label_set`; rule ``labels``).
+
 The caller turns Ghidra instructions into :class:`Insn` and hands over the path that
 leads to the jump, newest first. Nothing here imports Ghidra.
 """
@@ -196,7 +202,39 @@ def with_base(shape: Shape, base: int) -> Shape:
     return Shape(**{**shape.__dict__, "base": base})
 
 
-EXACT_RULES = frozenset({"bound", "enum_fold"})
+def through_pointer(path: list[Insn]) -> bool:
+    """Whether the jump ``path[0]`` goes where a pointer in memory says, not picked by
+    an index: ``JMP [r + d]``, or ``MOV x,[r + d]`` and ``JMP x``."""
+    jump = path[0]
+    load = jump
+    if jump.mnemonic != "JMP":
+        return False
+    if jump.mem is None:
+        at = None if jump.reg(0) is None else _first_writer(path, 1, {jump.reg(0)})
+        if at is None or path[at].mnemonic not in _COPY:
+            return False
+        load = path[at]
+    return load.mem is not None and load.mem.base is not None and load.mem.index is None
+
+
+def label_set(jump: int, pointers: list[tuple[int, int]]) -> Shape:
+    """The labels of a computed goto at *jump*; *pointers*: (address, label), sorted."""
+    return Shape(
+        jump=jump,
+        load=jump,
+        base_reg="",
+        base=pointers[0][0],
+        disp=0,
+        index="",
+        length=len({label for _, label in pointers}),
+        rule=LABELS,
+        rule_at=None,
+        cap=len(pointers),
+    )
+
+
+LABELS = "labels"
+EXACT_RULES = frozenset({"bound", "enum_fold", LABELS})
 
 
 def table_length(shape: Shape, next_ref: int | None) -> int:

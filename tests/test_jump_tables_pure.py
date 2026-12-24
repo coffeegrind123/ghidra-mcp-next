@@ -363,3 +363,26 @@ def test_table_length():
     assert jt.table_length(shape("mask", 8), TABLE + 400) == 8
     assert jt.table_length(shape("next_reference", None, 256), None) == 256
     assert jt.table_length(shape("next_reference", None, 256), TABLE + 36) == 9
+
+
+def test_through_pointer():
+    op = Mem(base="RBX")
+    direct = ins("JMP", None, mem=op)
+    assert jt.through_pointer(path(direct))
+    # ls 0x691dc4: MOV RAX,[RBX], other instructions, JMP RAX.
+    mov = ins("MOV", ("RAX", 8), None, mem=op, writes={"RAX"})
+    other = ins("MOV", None, ("RDI", 8))
+    assert jt.through_pointer(path(mov, other, jmp("RAX")))
+    assert not jt.through_pointer(path(other, jmp("RAX")))
+    # An index picks from a table; a RIP-relative slot is the GOT.
+    table = Mem(base="RCX", index="RAX", scale=8)
+    assert not jt.through_pointer(path(ins("JMP", None, mem=table)))
+    assert not jt.through_pointer(path(ins("JMP", None, mem=Mem(disp=0xB36DA8))))
+    assert not jt.through_pointer(path(ins("CALL", None, mem=op)))
+
+
+def test_label_set_is_taken_whole():
+    shape = jt.label_set(0x1010, [(0x3DC0, 0x1310), (0x3DC8, 0x12F0), (0x3DD0, 0x1310)])
+    assert (shape.table, shape.length, shape.rule) == (0x3DC0, 2, "labels")
+    assert jt.table_length(shape, 0x3DC4) == 2
+    assert jt.accepted([True, False], shape.rule) == (0, 1)

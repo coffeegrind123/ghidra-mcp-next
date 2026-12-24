@@ -27,7 +27,17 @@ from re_mcp_ghidra.helpers import (
     resolve_address,
     resolve_function,
 )
-from re_mcp_ghidra.jump_tables import ENTRY_SIZE, EXACT_RULES, Insn, Mem, NoMatch, Shape
+from re_mcp_ghidra.jump_tables import (
+    ENTRY_SIZE,
+    EXACT_RULES,
+    LABELS,
+    Insn,
+    Mem,
+    NoMatch,
+    Shape,
+    label_set,
+    through_pointer,
+)
 from re_mcp_ghidra.jump_tables import accepted as jt_accepted
 from re_mcp_ghidra.jump_tables import match as jt_match
 from re_mcp_ghidra.jump_tables import table_length as jt_table_length
@@ -170,19 +180,21 @@ _COVERAGE_MAP_PREFIX = "coverage:"
 _DECOMPILE_TIMEOUT_S = 60
 _OUTSIDE_ENTRY = "outside the jump's unwind entry"
 _COLD_NAME = ".cold"  # GCC's suffix for a function's cold part
+_POINTER_SIZE = 8
+_R_X86_64_RELATIVE = 8  # x86-64 psABI, table 4.9: the relocation of a pointer in PIC data
 _EH_FRAME_BLOCKS = frozenset({".eh_frame", "__eh_frame"})
 # Instructions followed from a case to find what its code collides with.
 _DECODE_LIMIT = 256
 
 
 class JumpTableRow(BaseModel):
-    """One relative jump table the tool found incomplete."""
+    """One jump table or computed goto found incomplete."""
 
     address: str = Field(description="The jump (hex).")
     function: str = Field(description="Its function.")
-    table: str = Field(description="Table start (hex).")
+    table: str = Field(description="Table start, or the first label pointer (hex).")
     entries: int = Field(description="Entries taken.")
-    length_rule: str = Field(description="bound, enum_fold, mask or next_reference.")
+    length_rule: str = Field(description="bound, enum_fold, mask, next_reference or labels.")
     rule_at: str | None = Field(description="Instruction that gave the length (hex).")
     refs_before: int = Field(description="Jump references it had before.")
     disassembled: int = Field(description="Targets made code.")
@@ -199,8 +211,8 @@ class JumpTableRow(BaseModel):
 class RecoverJumpTablesResult(BaseModel):
     supported: bool = Field(description="False unless x86-64.")
     note: str = Field(default="", description="Why unsupported.")
-    scanned: int = Field(description="Register jumps examined.")
-    not_tables: int = Field(description="Of those, not relative tables.")
+    scanned: int = Field(description="Jumps examined.")
+    not_tables: int = Field(description="Of those, neither a relative table nor a computed goto.")
     complete: int = Field(description="Tables already complete.")
     applied: int = Field(description="Tables applied.")
     skipped: int = Field(description="Tables skipped (see reason).")
@@ -723,25 +735,80 @@ def _earliest(*ends: int | None) -> int | None:
     return min((e for e in ends if e is not None), default=None)
 
 
+def _data_pointers(program, unwind: Frames) -> dict[int, list[tuple[int, int]]]:
+    """Pointers in data into the middle of an unwind entry, by the entry's start:
+    (pointer's address, where it leads), sorted.
+
+    The linker leaves a relocation for each in position-independent code; without any,
+    every aligned word is looked at.
+    """
+    import jpype  # noqa: PLC0415
+
+    held = {
+        int(r.getAddress().getOffset())
+        for r in program.getRelocationTable().getRelocations()
+        if int(r.getType()) == _R_X86_64_RELATIVE
+    }
+    out: dict[int, list[tuple[int, int]]] = {}
+    for block in program.getMemory().getBlocks():
+        start = block.getStart()
+        if block.isExecute() or not block.isInitialized() or not start.isLoadedMemoryAddress():
+            continue
+        if unwind_entry({str(block.getName())}):
+            continue
+        cancel.check()
+        buf = jpype.JByte[int(block.getSize())]
+        block.getBytes(start, buf)
+        first = int(start.getOffset())
+        skip = -first % _POINTER_SIZE
+        size = (len(buf) - skip) // _POINTER_SIZE * _POINTER_SIZE
+        if size <= 0:
+            continue
+        words = memoryview(bytes(buf))[skip : skip + size].cast("Q")
+        for k, value in enumerate(words):
+            at = first + skip + k * _POINTER_SIZE
+            if held and at not in held:
+                continue
+            own = unwind.covering(value)
+            if own is not None and value != own[0]:
+                out.setdefault(own[0], []).append((at, value))
+    return out
+
+
+def _labels(unwind: Frames, jump, pointers) -> list[tuple[int, int]]:
+    """The *pointers* a computed goto at *jump* can follow: those into its own entry, at
+    the same stack state (a tail call through a pointer has popped its frame)."""
+    at = int(jump.getAddress().getOffset())
+    own = unwind.covering(at)
+    if own is None:
+        return []
+    state = unwind.row(at)
+    return [p for p in pointers.get(own[0], []) if state is not None and unwind.row(p[1]) == state]
+
+
 def _read_table(
-    program, jump, func, shape: Shape, unwind: Frames, bases: set[int], jumps: set[int]
+    program, jump, func, shape: Shape, unwind: Frames, bases: set[int], jumps: set[int], pointers
 ):
     """(targets, first bad entry or None, its reason) for *shape*'s table.
 
-    *bases* are the starts of the matched tables, *jumps* their jumps.
+    *bases* are the starts of the matched tables, *jumps* their jumps, *pointers* what
+    _data_pointers found.
     """
     memory = program.getMemory()
     base = jump.getAddress().getNewAddress(shape.base)
     table = jump.getAddress().getNewAddress(shape.table)
     exact = shape.rule in EXACT_RULES
-    end = _earliest(_next_reference(program, table, shape.cap), _next_base(bases, shape.table))
-    length = jt_table_length(shape, end)
     listed = []
-    for k in range(length):
-        try:
-            listed.append(base.add(int(memory.getInt(table.add(k * ENTRY_SIZE)))))
-        except Exception:
-            listed.append(None)
+    if shape.rule == LABELS:
+        found = dict.fromkeys(label for _, label in _labels(unwind, jump, pointers))
+        listed = [_addr(program, label) for label in found]
+    else:
+        end = _earliest(_next_reference(program, table, shape.cap), _next_base(bases, shape.table))
+        for k in range(jt_table_length(shape, end)):
+            try:
+                listed.append(base.add(int(memory.getInt(table.add(k * ENTRY_SIZE)))))
+            except Exception:
+                listed.append(None)
     cases = {int(t.getOffset()) for t in listed if t is not None}
     targets = []
     valid = []
@@ -938,18 +1005,19 @@ def _computed_refs(ins) -> list:
     ]
 
 
-def _register_jumps(program, view):
-    from ghidra.program.model.lang import OperandType  # noqa: PLC0415
-
+def _computed_jumps(program, view):
     it = program.getListing().getInstructions(view, True)
     while it.hasNext():
         ins = it.next()
-        if not _computed_jump(ins) or ins.getNumOperands() != 1:
-            continue
-        if OperandType.isRegister(ins.getOperandType(0)) and not OperandType.isDynamic(
-            ins.getOperandType(0)
-        ):
+        if _computed_jump(ins) and ins.getNumOperands() == 1:
             yield ins
+
+
+def _through_register(ins) -> bool:
+    from ghidra.program.model.lang import OperandType  # noqa: PLC0415
+
+    kind = ins.getOperandType(0)
+    return OperandType.isRegister(kind) and not OperandType.isDynamic(kind)
 
 
 def _decompiled_tables(res) -> dict[int, list[int]]:
@@ -1022,18 +1090,27 @@ def _row(ins, func, shape: Shape, round_: int, **kw) -> dict:
     return row
 
 
-def _scan(program, view, handled: set, stats: dict, prop_cache: dict, unwind: Frames) -> list:
-    """Matched tables among the register jumps in *view* not handled yet."""
+def _scan(
+    program, view, handled: set, stats: dict, prop_cache: dict, unwind: Frames, pointers
+) -> list:
+    """Matched tables and computed gotos among the jumps in *view* not handled yet."""
     fm = program.getFunctionManager()
     found = []
-    for ins in _register_jumps(program, view):
+    for ins in _computed_jumps(program, view):
         cancel.check()
         key = int(ins.getAddress().getOffset())
         if key in handled:
             continue
+        labels = _labels(unwind, ins, pointers)
+        # A jump through memory can only be a computed goto; most are virtual calls.
+        if not labels and not _through_register(ins):
+            continue
         handled.add(key)
         stats["scanned"] += 1
-        shape = jt_match(_path(program, ins, unwind))
+        path = _path(program, ins, unwind)
+        shape = jt_match(path)
+        if isinstance(shape, NoMatch) and labels and through_pointer(path):
+            shape = label_set(key, labels)
         if isinstance(shape, NoMatch):
             stats["not_tables"] += 1
             continue
@@ -1056,7 +1133,9 @@ def _override_complete(
     measures an unbounded table itself: on ls it took the next table's entries for
     cases and decompiled other functions' code into the switch. Writes only the
     override; an existing one is left alone, and so is a jump the decompiler does not
-    reach (an override for one kills its process). *complete* holds (jump, shape,
+    reach (an override for one kills its process). Of a computed goto's jumps only one
+    in a function gets one: it reaches every label already, and all of them (94 jumps
+    with 84 labels in ls) keep the decompiler busy for minutes. *complete* holds (jump, shape,
     targets, its row if this run applied it); *rows* gets the others' rows. Returns
     the functions it changed.
     """
@@ -1068,13 +1147,21 @@ def _override_complete(
     fm = program.getFunctionManager()
     held: dict[int, list[tuple]] = {}
     funcs = {}
+    goto_done: set[int] = set()
     for ins, shape, targets, row in complete:
         func = fm.getFunctionContaining(ins.getAddress())
-        if func is None or _override_cases(program, func, ins.getAddress()) is not None:
+        if func is None:
             continue
         entry = int(func.getEntryPoint().getOffset())
+        if _override_cases(program, func, ins.getAddress()) is not None:
+            if shape.rule == LABELS:
+                goto_done.add(entry)
+            continue
         funcs[entry] = func
         held.setdefault(entry, []).append((ins, shape, targets, row))
+    for entry in goto_done & set(held):
+        if all(shape.rule == LABELS for _, shape, _, _ in held[entry]):
+            del held[entry], funcs[entry]
     if not funcs:
         return []
 
@@ -1092,6 +1179,8 @@ def _override_complete(
         func = funcs[entry]
         for ins, shape, targets, row in held[entry]:
             cancel.check()
+            if shape.rule == LABELS and entry in goto_done:
+                continue
             if res.text is None:
                 state = "failed"
             else:
@@ -1107,6 +1196,8 @@ def _override_complete(
             for target in targets:
                 dests.add(target)
             _new_override(func, ins.getAddress(), dests).writeOverride(func)
+            if shape.rule == LABELS:
+                goto_done.add(entry)
             if func not in changed:
                 changed.append(func)
             if row is not None:
@@ -1144,6 +1235,7 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
     prop_cache: dict = {}
     complete: list[tuple] = []
     unwind = _unwind_frames(program)
+    pointers = _data_pointers(program, unwind)
     # Starts of the tables matched so far: each ends the one before it.
     bases: set[int] = set()
     table_jumps: set[int] = set()
@@ -1167,14 +1259,16 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
     while rounds < _MAX_ROUNDS:
         rounds += 1
         work = []
-        found = _scan(program, view(), handled, stats, prop_cache, unwind)
+        found = _scan(program, view(), handled, stats, prop_cache, unwind, pointers)
         bases |= {shape.table for _, _, shape in found if shape.table is not None}
         table_jumps |= {shape.jump for _, _, shape in found}
         for ins, func, shape in found:
             if shape.base is None:
                 rows.append(_row(ins, func, shape, rounds, reason="table base is not a constant"))
                 continue
-            targets, bad, why = _read_table(program, ins, func, shape, unwind, bases, table_jumps)
+            targets, bad, why = _read_table(
+                program, ins, func, shape, unwind, bases, table_jumps, pointers
+            )
             if not targets:
                 rows.append(_row(ins, func, shape, rounds, reason=f"entry {bad}: {why}"))
                 continue
@@ -1604,7 +1698,7 @@ def register(mcp: FastMCP) -> None:
             Field(
                 description="When to write a decompiler override: auto decompiles each "
                 "affected function and overrides the jumps it misses or over-reads (all if "
-                "it fails); always; never (references and code only). "
+                "it fails; one per computed goto); always; never. "
                 'Example: "auto"'
             ),
         ] = "auto",
@@ -1627,18 +1721,18 @@ def register(mcp: FastMCP) -> None:
             Field(description="Most items to return; the counts cover all. Example: 100", ge=1),
         ] = 100,
     ) -> RecoverJumpTablesResult:
-        """Recover x86-64 relative jump tables Ghidra missed or left short.
+        """Recover x86-64 jump tables and computed gotos Ghidra missed or left short.
 
         Use when decompile_function fails or shows "Could not recover jumptable",
-        or coverage shows undisassembled bytes after a jmp through a register:
-        PIC switches (LEA; MOVSXD [t+i*4]; ADD; JMP), common in Rust, whose enum
-        switches have no bounds check. Length from a bounds check, Rust's niche
-        fold, an AND mask or the next referenced address, never past the jump's
-        unwind entry and its cold part. Makes the targets code and the jump's references, clears
-        junk code and false functions in their way, overrides where needed,
-        grows the function; one undo step. Then run repair_got_flow. Not x86-64:
-        supported=false. Preview with batch dry_run. Returns counts and one item
-        per table.
+        or coverage shows undisassembled bytes after an indirect jmp: PIC switches
+        (common in Rust, whose enum switches have no bounds check) and
+        interpreters that jump through label addresses.
+        Length from a bounds check, Rust's niche fold, an AND mask or the next
+        referenced address, never past the jump's unwind entry and its cold part.
+        Makes the targets code and the jump's references, clears junk code and
+        false functions in their way, overrides where needed, grows the function;
+        one undo step. Then run repair_got_flow. Not x86-64: supported=false.
+        Preview with batch dry_run. Returns counts and one item per jump.
         """
         program = session.program
         if not _x86_64(program):
