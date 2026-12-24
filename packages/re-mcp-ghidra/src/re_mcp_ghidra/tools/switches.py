@@ -13,9 +13,9 @@ from pydantic import BaseModel, Field
 
 from re_mcp_ghidra import cancel
 from re_mcp_ghidra.cancel import job_monitor
-from re_mcp_ghidra.eh_frame import Ranges
-from re_mcp_ghidra.eh_frame import parse as parse_eh_frame
+from re_mcp_ghidra.eh_frame import Frames
 from re_mcp_ghidra.exceptions import GhidraError
+from re_mcp_ghidra.got_flow import unwind_entry
 from re_mcp_ghidra.helpers import (
     ANNO_MUTATE,
     ANNO_READ_ONLY,
@@ -169,6 +169,7 @@ _SAMPLE = 50
 _COVERAGE_MAP_PREFIX = "coverage:"
 _DECOMPILE_TIMEOUT_S = 60
 _OUTSIDE_ENTRY = "outside the jump's unwind entry"
+_COLD_NAME = ".cold"  # GCC's suffix for a function's cold part
 _EH_FRAME_BLOCKS = frozenset({".eh_frame", "__eh_frame"})
 # Instructions followed from a case to find what its code collides with.
 _DECODE_LIMIT = 256
@@ -390,7 +391,7 @@ def _predecessor(listing, refs, ins, ignore=lambda ref: False):
     return None, None
 
 
-def _path(program, jump, unwind: Ranges) -> list[Insn]:
+def _path(program, jump, unwind: Frames) -> list[Insn]:
     listing = program.getListing()
     refs = program.getReferenceManager()
     path = [_to_insn(program, jump, "fall")]
@@ -436,8 +437,8 @@ def _propagated_base(program, func, load_addr, reg_name: str, cache: dict) -> in
     return int(value.getValue()) & ((1 << 64) - 1)
 
 
-def _unwind_ranges(program) -> Ranges:
-    """The code range of every unwind entry; empty without an .eh_frame."""
+def _unwind_frames(program) -> Frames:
+    """The unwind entries of the program; empty without an .eh_frame."""
     import jpype  # noqa: PLC0415
 
     found = []
@@ -448,21 +449,23 @@ def _unwind_ranges(program) -> Ranges:
             continue
         buf = jpype.JByte[int(block.getSize())]
         block.getBytes(block.getStart(), buf)
-        found += parse_eh_frame(bytes(buf), int(block.getStart().getOffset()))
-    return Ranges(found)
+        found.append((bytes(buf), int(block.getStart().getOffset())))
+    return Frames(found)
 
 
-def _outside_entry(unwind: Ranges, jump, target) -> bool:
-    """Whether *target* lies outside the unwind entry *jump* is in (False if it has none).
+def _outside_entry(unwind: Frames, jump, target) -> bool:
+    """Whether *target* lies outside the unwind entry *jump* is in (False if it has none)
+    and outside its function's cold part.
 
-    The compiler gives each function one entry, so another one's code is not a case
-    of this jump: none of the 1,284 tables in ls crosses its entry.
+    The compiler gives each function one entry, and one more to the cold part GCC splits
+    off, so another one's code is not a case of this jump: none of the 1,284 tables in
+    ls crosses its entry, and 14 in libc lead into the cold part.
     """
-    own = unwind.covering(int(jump.getAddress().getOffset()))
-    return own is not None and not own[0] <= int(target.getOffset()) < own[1]
+    at = int(jump.getAddress().getOffset())
+    return unwind.covering(at) is not None and not unwind.one_function(at, int(target.getOffset()))
 
 
-def _leftover(unwind: Ranges, jump, ref) -> bool:
+def _leftover(unwind: Frames, jump, ref) -> bool:
     """Whether *ref*, at code in *jump*'s function, comes from a table read past its end:
     a computed jump in another function's code, or *jump* itself."""
     src = ref.getFromAddress()
@@ -471,36 +474,76 @@ def _leftover(unwind: Ranges, jump, ref) -> bool:
     )
 
 
-def _false_function(program, unwind: Ranges, jump, owner) -> bool:
-    """Whether *owner* is only a case of *jump* that analysis made a function of.
+def _false_function(program, unwind: Frames, jump, owner, case) -> bool:
+    """Whether *owner*, which holds *case*, is only a piece of *jump*'s function that
+    analysis made a function of.
 
-    It starts inside the jump's unwind entry but not at its start, has an automatic
-    name and no switch override, and nothing calls it, takes its address or jumps
-    straight to it from another entry.
+    It starts inside the jump's unwind entry but not at its start, or in the entry of
+    the function's cold part, has an automatic name (or is called ``foo.cold`` by the
+    symbol table, which settles it for foo) and no switch override, and nothing calls
+    it, takes its address or jumps straight to it from another entry.
     """
     from ghidra.program.model.pcode import HighFunction  # noqa: PLC0415
     from ghidra.program.model.symbol import SourceType  # noqa: PLC0415
 
     entry = owner.getEntryPoint()
+    at = int(entry.getOffset())
     own = unwind.covering(int(jump.getAddress().getOffset()))
-    if own is None or not own[0] < int(entry.getOffset()) < own[1]:
+    if own is None:
         return False
-    if owner.getSymbol().getSource() not in (SourceType.DEFAULT, SourceType.ANALYSIS):
+    source = owner.getSymbol().getSource()
+    split_off = source == SourceType.IMPORTED and _COLD_NAME in str(owner.getName())
+    parent = program.getFunctionManager().getFunctionContaining(jump.getAddress())
+    ours = (
+        split_off
+        and parent is not None
+        and str(owner.getName()).startswith(f"{parent.getName()}{_COLD_NAME}")
+    )
+    if not ours and _outside_entry(unwind, jump, case):
+        return False
+    piece = unwind.covering(int(case.getOffset()))
+    if unwind.covering(at) != piece or (piece == own and at == own[0]):
+        return False
+    if source not in (SourceType.DEFAULT, SourceType.ANALYSIS) and not split_off:
         return False
     if owner.getSignatureSource() == SourceType.USER_DEFINED:
         return False
     if HighFunction.findOverrideSpace(owner) is not None:
         return False
+    memory = program.getMemory()
     for ref in program.getReferenceManager().getReferencesTo(entry):
         kind = ref.getReferenceType()
+        block = memory.getBlock(ref.getFromAddress())
+        if block is not None and unwind_entry({str(block.getName())}):
+            continue  # a cold part's own entry
         if not kind.isFlow() or kind.isCall() or kind.isIndirect():
             return False
-        if not kind.isComputed() and not own[0] <= int(ref.getFromAddress().getOffset()) < own[1]:
+        if not kind.isComputed() and unwind.covering(int(ref.getFromAddress().getOffset())) not in (
+            own,
+            piece,
+        ):
             return False
     return True
 
 
-def _junk_run(program, unwind: Ranges, jump, ins, jumps: set[int], cases: set[int]) -> tuple | None:
+def _overrun(unwind: Frames, jump, func, owner, case) -> tuple[int, int] | None:
+    """The unwind entry of *case* when it is *func*'s, and *owner*'s body ran into it.
+
+    Flow followed past a call that does not return ends up in whatever comes next
+    (libc: from one cold part into fnmatch's). *func* must start where the jump's entry
+    does, so that it is the function the entry describes.
+    """
+    own = unwind.covering(int(jump.getAddress().getOffset()))
+    if own is None or func is None or int(func.getEntryPoint().getOffset()) != own[0]:
+        return None
+    piece = unwind.covering(int(case.getOffset()))
+    if piece is None or _outside_entry(unwind, jump, case):
+        return None
+    start = unwind.covering(int(owner.getEntryPoint().getOffset()))
+    return None if start is None or start in (own, piece) else piece
+
+
+def _junk_run(program, unwind: Frames, jump, ins, jumps: set[int], cases: set[int]) -> tuple | None:
     """(first, last) address of the code *ins* belongs to, if nothing leads to it.
 
     Code decoded from a wrong address (a target since taken from another jump) stays
@@ -577,7 +620,7 @@ def _collision(program, target):
     return None
 
 
-def _clear_junk(program, unwind: Ranges, jump, target, jumps: set[int], cases) -> tuple | None:
+def _clear_junk(program, unwind: Frames, jump, target, jumps: set[int], cases) -> tuple | None:
     """Clear the first junk code in *target*'s way; its (first, last), None without any."""
     ins = _collision(program, target)
     run = None if ins is None else _junk_run(program, unwind, jump, ins, jumps, cases)
@@ -589,7 +632,7 @@ def _clear_junk(program, unwind: Ranges, jump, target, jumps: set[int], cases) -
 
 
 def _bad_target(
-    program, target, jump, func, exact: bool, unwind: Ranges, jumps=frozenset(), cases=frozenset()
+    program, target, jump, func, exact: bool, unwind: Frames, jumps=frozenset(), cases=frozenset()
 ) -> str | None:
     """Why *target* cannot be a case of *jump* in *func*, or None.
 
@@ -609,7 +652,11 @@ def _bad_target(
         return _OUTSIDE_ENTRY
     owner = program.getFunctionManager().getFunctionContaining(target)
     other = owner is not None and func is not None and not owner.equals(func)
-    if other and not _false_function(program, unwind, jump, owner):
+    if (
+        other
+        and not _false_function(program, unwind, jump, owner, target)
+        and _overrun(unwind, jump, func, owner, target) is None
+    ):
         if not owner.getEntryPoint().equals(target):
             return f"inside {owner.getName()}"
         if not exact:
@@ -677,7 +724,7 @@ def _earliest(*ends: int | None) -> int | None:
 
 
 def _read_table(
-    program, jump, func, shape: Shape, unwind: Ranges, bases: set[int], jumps: set[int]
+    program, jump, func, shape: Shape, unwind: Frames, bases: set[int], jumps: set[int]
 ):
     """(targets, first bad entry or None, its reason) for *shape*'s table.
 
@@ -740,7 +787,7 @@ class _Made(NamedTuple):
     cleared: list[tuple[int, int]]  # first and last address of the junk code cleared
 
 
-def _length_proven(program, unwind: Ranges, jump, shape: Shape, entries: int) -> bool:
+def _length_proven(program, unwind: Frames, jump, shape: Shape, entries: int) -> bool:
     """Whether the word after *entries* cannot be one more entry: it leads out of the
     jump's unwind entry. Then a target the table does not list is a leftover."""
     table = jump.getAddress().getNewAddress(shape.table)
@@ -752,7 +799,7 @@ def _length_proven(program, unwind: Ranges, jump, shape: Shape, entries: int) ->
     return _outside_entry(unwind, jump, after)
 
 
-def _make_code(program, unwind: Ranges, jump, shape: Shape, targets, body, bases, jumps) -> _Made:
+def _make_code(program, unwind: Frames, jump, shape: Shape, targets, body, bases, jumps) -> _Made:
     """Make *targets* code one by one, in table order, following flow.
 
     A guessed table is measured again after every one: the next table's LEA may only
@@ -810,18 +857,40 @@ def _make_code(program, unwind: Ranges, jump, shape: Shape, targets, body, bases
     return _Made(entries(), None, made, cleared)
 
 
-def _remove_false_functions(program, unwind: Ranges, jump, func, targets) -> list[str]:
-    """Remove the functions that are only cases of *jump*; their names."""
+def _wrong_owners(program, unwind: Frames, jump, func, targets) -> list[tuple]:
+    """The functions holding *targets* that the unwind table says are *func*'s, *jump*'s
+    function: (function, None) when it is only a piece of it, else with the unwind
+    entry its body ran into."""
     fm = program.getFunctionManager()
-    names = []
+    found = {}
     for target in targets:
         owner = fm.getFunctionContaining(target)
         if owner is None or owner.equals(func):
             continue
-        if _false_function(program, unwind, jump, owner):
-            names.append(str(owner.getName()))
-            fm.removeFunction(owner.getEntryPoint())
-    return names
+        piece = None
+        if not _false_function(program, unwind, jump, owner, target):
+            piece = _overrun(unwind, jump, func, owner, target)
+            if piece is None:
+                continue
+        found[int(owner.getEntryPoint().getOffset()), piece] = (owner, piece)
+    return list(found.values())
+
+
+def _take_back(program, owners: list[tuple]) -> list[str]:
+    """Give the code of _wrong_owners' *owners* free; what was done, for the row."""
+    from ghidra.program.model.address import AddressSet  # noqa: PLC0415
+
+    notes = []
+    for owner, piece in owners:
+        name = str(owner.getName())
+        if piece is None:
+            program.getFunctionManager().removeFunction(owner.getEntryPoint())
+            notes.append(f"removed false function {name}")
+            continue
+        code = AddressSet(_addr(program, piece[0]), _addr(program, piece[1] - 1))
+        owner.setBody(owner.getBody().subtract(code))
+        notes.append(f"took {format_address(piece[0])} out of {name}, which ran into it")
+    return notes
 
 
 def _constant_into(program, code, table: int, cap: int) -> int | None:
@@ -842,7 +911,7 @@ def _constant_into(program, code, table: int, cap: int) -> int | None:
     return best
 
 
-def _dropped(program, ins, func, known, targets, unwind: Ranges) -> list:
+def _dropped(program, ins, func, known, targets, unwind: Frames) -> list:
     """Good targets the jump already has that *targets* leaves out.
 
     One in another unwind entry is not good, whatever Ghidra read there.
@@ -897,7 +966,7 @@ def _decompiled_tables(res) -> dict[int, list[int]]:
     return out
 
 
-def _over_read(program, ins, func, cases: list[int], targets, unwind: Ranges) -> bool:
+def _over_read(program, ins, func, cases: list[int], targets, unwind: Frames) -> bool:
     """Whether the decompiler read past the table's end: a case that is not one of
     *targets* and cannot be a case of this jump (data, another function's code)."""
     extra = set(cases) - {int(t.getOffset()) for t in targets}
@@ -953,7 +1022,7 @@ def _row(ins, func, shape: Shape, round_: int, **kw) -> dict:
     return row
 
 
-def _scan(program, view, handled: set, stats: dict, prop_cache: dict, unwind: Ranges) -> list:
+def _scan(program, view, handled: set, stats: dict, prop_cache: dict, unwind: Frames) -> list:
     """Matched tables among the register jumps in *view* not handled yet."""
     fm = program.getFunctionManager()
     found = []
@@ -979,7 +1048,7 @@ def _scan(program, view, handled: set, stats: dict, prop_cache: dict, unwind: Ra
 
 
 def _override_complete(
-    program, complete: list[tuple], round_: int, unwind: Ranges, rows: list[dict]
+    program, complete: list[tuple], round_: int, unwind: Frames, rows: list[dict]
 ) -> list:
     """Override the tables in *complete* that the decompiler misses or reads too far.
 
@@ -1074,7 +1143,7 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
     failed_before: set[int] = set()
     prop_cache: dict = {}
     complete: list[tuple] = []
-    unwind = _unwind_ranges(program)
+    unwind = _unwind_frames(program)
     # Starts of the tables matched so far: each ends the one before it.
     bases: set[int] = set()
     table_jumps: set[int] = set()
@@ -1126,7 +1195,8 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
             have = [int(a.getOffset()) for a in known]
             want = [int(a.getOffset()) for a in targets]
             same = sorted(set(have)) == sorted(set(want)) and len(have) == len(set(want))
-            if same and all(_stopped_at(program, t) is None for t in targets):
+            whole = not _wrong_owners(program, unwind, ins, func, targets)
+            if same and whole and all(_stopped_at(program, t) is None for t in targets):
                 stats["complete"] += 1
                 complete.append((ins, shape, targets, None))
                 continue
@@ -1147,7 +1217,7 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
                     )
                 )
                 continue
-            ended = f"ends at entry {bad}: {why}" if why == _OUTSIDE_ENTRY else ""
+            ended = f"ends at entry {bad}: {why}" if bad is not None else ""
             work.append((ins, func, shape, targets, ended))
         if not work:
             break
@@ -1253,6 +1323,7 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
             untouched = not made and not result.cleared
             if (
                 untouched
+                and not _wrong_owners(program, unwind, ins, func, targets)
                 and have == sorted({int(t.getOffset()) for t in targets})
                 and (
                     not write
@@ -1269,8 +1340,7 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
                 else:  # short, and nothing here can make it longer: say so
                     rows.append(_row(ins, func, shape, rounds, entries=len(targets), reason=cut))
                 continue
-            removed = _remove_false_functions(program, unwind, ins, func, targets)
-            notes += [f"removed false function {name}" for name in removed]
+            notes += _take_back(program, _wrong_owners(program, unwind, ins, func, targets))
             row = _row(
                 ins,
                 func,
@@ -1564,7 +1634,7 @@ def register(mcp: FastMCP) -> None:
         PIC switches (LEA; MOVSXD [t+i*4]; ADD; JMP), common in Rust, whose enum
         switches have no bounds check. Length from a bounds check, Rust's niche
         fold, an AND mask or the next referenced address, never past the jump's
-        unwind entry. Makes the targets code and the jump's references, clears
+        unwind entry and its cold part. Makes the targets code and the jump's references, clears
         junk code and false functions in their way, overrides where needed,
         grows the function; one undo step. Then run repair_got_flow. Not x86-64:
         supported=false. Preview with batch dry_run. Returns counts and one item
