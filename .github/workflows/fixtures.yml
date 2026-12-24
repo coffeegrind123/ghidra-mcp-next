@@ -472,7 +472,7 @@ jobs:
           grep -Eq 'ldr[[:space:]]+x[0-9]+, \[sp' "$RUNNER_TEMP/st_format.s"
           dis steptab/steptab_arm64 st_run
           test "$(grep -Ec '[[:space:]]br[[:space:]]+x' "$RUNNER_TEMP/st_run.s")" -ge 4
-          grep -Eq 'ldr[[:space:]]+x[0-9]+, \[x[0-9]+, [wx][0-9]+, (lsl|uxtw) #3' "$RUNNER_TEMP/st_run.s"
+          grep -Eq 'ldr[[:space:]]+x[0-9]+, \[x[0-9]+, [wx][0-9]+, (lsl|[su]xtw) #3' "$RUNNER_TEMP/st_run.s"
           sha256sum */*_arm64*
       - uses: actions/upload-artifact@v4
         if: always()
