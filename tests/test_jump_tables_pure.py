@@ -386,3 +386,16 @@ def test_label_set_is_taken_whole():
     assert (shape.table, shape.length, shape.rule) == (0x3DC0, 2, "labels")
     assert jt.table_length(shape, 0x3DC4) == 2
     assert jt.accepted([True, False], shape.rule) == (0, 1)
+
+
+def test_label_pointers_come_in_runs():
+    # Without relocations any data word can look like a label: python3.11's program
+    # headers held one that leads into its interpreter loop.
+    table = [(0x5000 + 8 * k, 0x1000 + 4 * k) for k in range(4)]
+    lone = (0x198, 0x1010)
+    assert jt.in_runs([lone, *table]) == table
+    assert jt.in_runs([lone]) == []
+    assert jt.in_runs([]) == []
+    # Next to each other in memory, not only in the list.
+    assert jt.in_runs([(0x100, 1), (0x110, 2), (0x118, 3)]) == [(0x110, 2), (0x118, 3)]
+    assert jt.run_starts([(0x100, 1), (0x110, 2), (0x118, 3)]) == [0x100, 0x110]

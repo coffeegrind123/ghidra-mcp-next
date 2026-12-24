@@ -35,7 +35,9 @@ from re_mcp_ghidra.jump_tables import (
     Mem,
     NoMatch,
     Shape,
+    in_runs,
     label_set,
+    run_starts,
     through_pointer,
 )
 from re_mcp_ghidra.jump_tables import accepted as jt_accepted
@@ -181,6 +183,9 @@ _COVERAGE_MAP_PREFIX = "coverage:"
 _DECOMPILE_TIMEOUT_S = 60
 _OUTSIDE_ENTRY = "outside the jump's unwind entry"
 _COLD_NAME = ".cold"  # GCC's suffix for a function's cold part
+# Constant propagation follows every edge. ls's computed goto has 7,896 of them; python3.11's
+# (248 jumps to 183 labels) ran out of Java heap.
+_MAX_PROPAGATED_EDGES = 10_000
 _POINTER_SIZE = 8
 _PADDED_TO = 8  # the most a table is padded to
 _ZERO_REGISTERS = frozenset({"wzr", "xzr"})
@@ -234,9 +239,7 @@ class RecoverJumpTablesResult(BaseModel):
         description=f"With label: executed blocks no flow reaches (first {_SAMPLE}).",
     )
     executed_unreached_count: int | None = Field(default=None, description="All of them.")
-    failed_before: list[str] | None = Field(
-        default=None, description="Functions that did not decompile before."
-    )
+    failed_before: list[str] | None = Field(default=None, description="Did not decompile before.")
     decompiles_now: list[str] | None = Field(default=None, description="With verify: now do.")
     still_failing: list[str] | None = Field(default=None, description="With verify: still not.")
 
@@ -491,7 +494,11 @@ def _propagated_base(program, func, load_addr, reg_name: str, cache: dict) -> in
     if func is None:
         return None
     key = int(func.getEntryPoint().getOffset())
+    if key not in cache and _computed_edges(program, func) > _MAX_PROPAGATED_EDGES:
+        cache[key] = None
     prop = cache.get(key)
+    if prop is None and key in cache:
+        return None
     if prop is None:
         prop = SymbolicPropogator(program)
         evaluator = ConstantPropagationContextEvaluator(job_monitor(), True)
@@ -502,6 +509,10 @@ def _propagated_base(program, func, load_addr, reg_name: str, cache: dict) -> in
     if value is None or value.isRegisterRelativeValue():
         return None
     return int(value.getValue()) & ((1 << 64) - 1)
+
+
+def _computed_edges(program, func) -> int:
+    return sum(len(_computed_refs(ins)) for ins in _computed_jumps(program, func.getBody()))
 
 
 def _unwind_frames(program) -> Frames:
@@ -828,7 +839,8 @@ def _data_pointers(program, unwind: Frames) -> dict[int, list[tuple[int, int]]]:
     (pointer's address, where it leads), sorted.
 
     The linker leaves a relocation for each in position-independent code; without any,
-    every aligned word is looked at.
+    every aligned word is looked at, and only those beside another one count: a table of
+    labels is a run, and one stray word would spoil the whole set.
     """
     import jpype  # noqa: PLC0415
 
@@ -863,7 +875,9 @@ def _data_pointers(program, unwind: Frames) -> dict[int, list[tuple[int, int]]]:
             own = unwind.covering(value)
             if own is not None and value != own[0]:
                 out.setdefault(own[0], []).append((at, value))
-    return out
+    if held:
+        return out
+    return {start: run for start, found in out.items() if (run := in_runs(found))}
 
 
 def _labels(unwind: Frames, jump, pointers, table: int | None = None) -> list[tuple[int, int]]:
@@ -1288,8 +1302,11 @@ def _match(program, func, path: list[Insn], labels, prop_cache: dict) -> Shape |
         if not isinstance(shape, NoMatch):
             return shape
         indexed = jump_tables_a64.pointer_table(path, value) if labels else None
-        if indexed is not None and indexed.table in dict(labels):
-            return indexed
+        if indexed is not None:
+            if indexed.table in dict(labels):
+                return indexed
+            if indexed.table is not None or len(run_starts(labels)) > 1:
+                return NoMatch(key, "not known which of the function's label tables")
         through = jump_tables_a64.through_pointer(path)
     else:
         shape = jt_match(path)
@@ -1923,10 +1940,10 @@ def register(mcp: FastMCP) -> None:
 
         Use when decompile_function fails or shows "Could not recover jumptable",
         or coverage shows undisassembled bytes after an indirect jmp or br: PIC switches
-        (common in Rust, whose enum switches have no bounds check) and
-        interpreters that jump through label addresses.
+        (Rust enum switches have no bounds check) and interpreters that jump
+        through label addresses.
         Length from a bounds check, Rust's niche fold, an AND mask or the next
-        referenced address, never past the jump's unwind entry and its cold part.
+        referenced address, never past the jump's unwind entry and cold part.
         Makes the targets code and the jump's references, clears junk code and
         false functions in their way, overrides where needed, grows the function;
         one undo step. Then run repair_got_flow. Others: supported=false.

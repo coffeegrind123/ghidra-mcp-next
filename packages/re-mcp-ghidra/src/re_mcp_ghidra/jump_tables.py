@@ -56,6 +56,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 ENTRY_SIZE = 4
+POINTER_SIZE = 8
 # Longest table a bound may describe; a larger N is a range check, not a switch.
 MAX_BOUNDED = 4096
 # Cap for the next_reference guess with a wider-than-byte index.
@@ -255,6 +256,19 @@ def label_set(jump: int, pointers: list[tuple[int, int]]) -> Shape:
         rule_at=None,
         cap=len(pointers),
     )
+
+
+def in_runs(pointers: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The *pointers*, (address, label) sorted, with another right beside them."""
+    addresses = {at for at, _ in pointers}
+    beside = {at + step for at in addresses for step in (-POINTER_SIZE, POINTER_SIZE)}
+    return [p for p in pointers if p[0] in beside]
+
+
+def run_starts(pointers: list[tuple[int, int]]) -> list[int]:
+    """Where each table of adjacent *pointers* starts."""
+    addresses = {at for at, _ in pointers}
+    return sorted(at for at in addresses if at - POINTER_SIZE not in addresses)
 
 
 LABELS = "labels"

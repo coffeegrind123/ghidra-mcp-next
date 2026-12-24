@@ -1103,6 +1103,23 @@ and gcc), steptab and threaded, all `_arm64`.
 Second runs change nothing; every known length matches. x86-64 ls gives the same
 references, bodies and overrides as c6e46bd.
 
+python3.11 (not PIE, the first real sample of the search without relocations): its
+interpreter loop has 248 dispatch jumps to 183 handlers.
+
+- Without relocations every aligned data word is a candidate, and a program header field
+  (0x400198, value 0x4ac6d4) led into the loop. Labels are all or none, so 243 jumps were
+  skipped. A label table is a run of pointers: a word without another beside it is dropped
+  (`in_runs`).
+- With all jumps done the function has 45,384 flow edges, and the next run ended in
+  OutOfMemoryError. Asking constant propagation for the table's base is what the finished
+  function does not need; it is skipped above 10,000 edges (`_MAX_PROPAGATED_EDGES`; ls's
+  computed goto has 7,896), after which the run took 50 s, 416 complete, nothing changed.
+- When the base stays unknown and the function has several label tables, the jump is no
+  match: the union of them would be wrong.
+- Known lengths all match and no code is lost. The loop (0x4a92a0) did not decompile before
+  and did not after the first run. Not measured yet: a run of the final code on a fresh
+  analysis, and whether the loop decompiles with all its jumps recovered.
+
 ### Both, on whole programs
 
 | | before | after |

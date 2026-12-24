@@ -39,6 +39,7 @@ from re_mcp_ghidra.jump_tables import (
     LABELS,
     MAX_BOUNDED,
     MAX_GUESS,
+    POINTER_SIZE,
     WORD_INDEX_CAP,
     Insn,
     Mem,
@@ -49,7 +50,6 @@ from re_mcp_ghidra.jump_tables import (
 )
 
 ZERO = "xzr"  # the zero register, as an operand
-POINTER_SIZE = 8
 _ALIGNMENT = 4  # the least GCC pads a table of smaller entries to
 
 # As jump_tables._BOUND_JUMPS: what to add to the compared constant for the entry count.
