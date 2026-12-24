@@ -445,8 +445,11 @@ jobs:
           OBJDUMP=aarch64-linux-gnu-objdump
           "$CC" --version | head -1
           $GCC --version | head -1
-          FLAGS="-O2 -fno-stack-protector -Wl,--build-id=none"
-          "$CC" --target=aarch64-linux-gnu -fuse-ld=lld $FLAGS -fPIE -pie \
+          # On AArch64 both compilers want more cases for a table than the sources have
+          # (clang 13, gcc 17); fewer become a tree of compares.
+          CLANG_FLAGS="-O2 -fno-stack-protector -Wl,--build-id=none -mllvm -min-jump-table-entries=4"
+          FLAGS="-O2 -fno-stack-protector -Wl,--build-id=none --param case-values-threshold=4"
+          "$CC" --target=aarch64-linux-gnu -fuse-ld=lld $CLANG_FLAGS -fPIE -pie \
             -o jumptab/jumptab_arm64 jumptab/jumptab.c
           $GCC $FLAGS -fPIE -pie -o jumptab/jumptab_arm64_gcc jumptab/jumptab.c
           COLD="-fPIE -pie -freorder-blocks-and-partition"
