@@ -60,6 +60,23 @@ return {"cold": str(cold), "sources": sources}
 """
 
 
+# jumptab's mixed (clang, AArch64): LDP x29,x30,[sp],#32; B.HI to a block that is only
+# `B cother`, then the second table. The B.HI goes straight to cother instead, as GCC's
+# and hand-written code does (glibc's __memmove_chk: JB __chk_fail, then memmove's tables).
+_LDP_B_HI = bytes.fromhex("fd7bc2a8") + (0x54000008 | 0x40 >> 2 << 5).to_bytes(4, "little")
+_TO_COTHER = (0x54000008 | (0x11284 - 0x1146C >> 2 & 0x7FFFF) << 5).to_bytes(4, "little")
+_NO_RETURN = """
+func = next(iter(currentProgram.getListing().getGlobalFunctions("cother")))
+func.setNoReturn(True)
+return str(func.getEntryPoint())
+"""
+
+
+def _jump_to_cother(data: bytes) -> bytes:
+    assert data.count(_LDP_B_HI) == 1
+    return data.replace(_LDP_B_HI, _LDP_B_HI[:4] + _TO_COTHER)
+
+
 async def _open(rec: Recorder, path: Path) -> None:
     opened = await rec("open_database", file_path=str(path), run_auto_analysis=True)
     rec.database = opened["database"]
@@ -77,6 +94,8 @@ async def _scenario(work: Path) -> dict[str, Any]:
     for name in ("tailjump", "coldpart"):
         shutil.copy(FIXTURES / name, work / name)
     shutil.copy(FIXTURES.parent / "coldswitch" / "coldswitch", work / "coldswitch")
+    patched = _jump_to_cother((FIXTURES.parent / "jumptab" / "jumptab_arm64").read_bytes())
+    (work / "jumptab").write_bytes(patched)
     merged = work / "tailjump_merged"
     shutil.copy(FIXTURES / "tailjump", merged)
     names = ("tj_guard", "tj_first", "tj_second", "tj_only")
@@ -108,6 +127,16 @@ async def _scenario(work: Path) -> dict[str, Any]:
         await _open(rec, work / "coldswitch")
         out["framed_plant"] = await rec("execute", database=rec.database, code=_JUMP_TO_COLD)
         out["framed"] = await rec.tool("repair_tail_jumps")
+
+        await _open(rec, work / "jumptab")
+        await rec.tool("recover_jump_tables")
+        out["table_control"] = await rec.tool("repair_tail_jumps")
+        out["table_control_c"] = await _c(rec, "mixed")
+        await rec.tool("undo")
+        out["cother"] = await rec("execute", database=rec.database, code=_NO_RETURN)
+        out["table"] = await rec.tool("repair_tail_jumps", verify=True)
+        out["table_c"] = await _c(rec, "mixed")
+        out["table_again"] = await rec.tool("repair_tail_jumps")
     return out
 
 
@@ -185,3 +214,17 @@ def test_target_inside_a_frame_is_never_a_tail_call(run):
     assert len(rows) == 2, framed
     assert {(r["status"], r["evidence"]) for r in rows} == {("skipped", "shared")}, rows
     assert all("inside a frame" in r["reason"] for r in rows), rows
+
+
+def test_noreturn_target_beside_a_jump_table_stays_a_jump(run):
+    # A callee that returns is no trouble.
+    assert _ok(run["table_control"])["conditional"] == 1, run["table_control"]
+    assert "cother(" in run["table_control_c"], run["table_control_c"]
+    _ok(run["cother"])
+    assert _ok(run["table"])["still_failing"] == [], run["table"]
+    assert "switch" in run["table_c"], run["table_c"]
+    for r in (run["table"], _ok(run["table_again"])):
+        assert r["conditional"] == 0, r
+        (row,) = [i for i in r["items"] if i["status"] == "skipped"]
+        assert row["function"] == "mixed" and "does not return" in row["reason"], row
+    assert run["table_again"]["tail_calls"] == 0, run["table_again"]

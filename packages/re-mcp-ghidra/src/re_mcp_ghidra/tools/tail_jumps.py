@@ -31,6 +31,10 @@ from re_mcp_ghidra.tools.got_flow import (
 )
 from re_mcp_ghidra.tools.switches import _unwind_frames
 
+_BREAKS_TABLES = (
+    "the target does not return, and as a tail call it keeps the decompiler from "
+    "recovering this function's jump tables"
+)
 _NO_UNWIND = "No .eh_frame function starts in this program: nothing to check jumps against."
 
 
@@ -163,6 +167,37 @@ def _row(program, address: int, target: int, change: str, ev: Evidence, reason: 
     }
 
 
+def _breaking(program, jumps: list) -> set[int]:
+    """Which conditional tail calls in *jumps* keep their function from decompiling.
+
+    One to a function that does not return makes the decompiler (12.0 to 12.2) give up
+    with "Bad partial clone" on any table it has to recover in the caller, overridden
+    or not. Such a table can lie outside the body, in code the function falls into
+    (glibc's __memmove_chk), so only decompiling tells. These are left plain jumps.
+    """
+    from ghidra.program.model.listing import FlowOverride  # noqa: PLC0415
+
+    fm = program.getFunctionManager()
+    held: dict[int, list] = {}
+    for ins, start in jumps:
+        callee = fm.getFunctionAt(_addr(program, start))
+        caller = fm.getFunctionContaining(ins.getAddress())
+        if callee is None or caller is None or not callee.hasNoReturn():
+            continue
+        if _own_flow(ins).isConditional():
+            held.setdefault(int(caller.getEntryPoint().getOffset()), []).append(ins)
+    failing = {e for e, v in _decompile(program, set(held)).items() if v is None}
+    for entry in failing:
+        for ins in held[entry]:
+            ins.setFlowOverride(FlowOverride.NONE)
+    # Failing without them too: something else is wrong, so they are not to blame.
+    blameless = {e for e, v in _decompile(program, failing).items() if v is None}
+    for entry in blameless:
+        for ins in held[entry]:
+            ins.setFlowOverride(FlowOverride.CALL_RETURN)
+    return {int(i.getAddress().getOffset()) for e in failing - blameless for i in held[e]}
+
+
 def _repair(program, scope, verify: bool) -> dict:
     from ghidra.app.cmd.function import CreateFunctionCmd  # noqa: PLC0415
     from ghidra.program.model.listing import FlowOverride  # noqa: PLC0415
@@ -172,7 +207,7 @@ def _repair(program, scope, verify: bool) -> dict:
     starts = _unwind_starts(program)
     frames = _unwind_frames(program)
     rows: list[dict] = []
-    already = 0
+    done = []
     work = []
     missing: dict[int, Evidence] = {}
 
@@ -208,7 +243,7 @@ def _repair(program, scope, verify: bool) -> dict:
                 )
             )
             if verdict.action is Action.DONE:
-                already += 1
+                done.append((ins, start, ev))
             elif verdict.action is Action.SKIP:
                 rows.append(
                     _row(program, int(source.getOffset()), start, "tail_call", ev, verdict.reason)
@@ -235,16 +270,9 @@ def _repair(program, scope, verify: bool) -> dict:
             failed.add(start)
         else:
             changed.add(start)
-    conditional = tail_calls = 0
-    for ins, start, ev in work:
-        source = int(ins.getAddress().getOffset())
+    for ins, start, _ in work:
         if start in failed:
             ins.setFlowOverride(FlowOverride.NONE)
-            rows.append(_row(program, source, start, "tail_call", ev, "no function at the target"))
-            continue
-        tail_calls += 1
-        conditional += bool(_own_flow(ins).isConditional())
-        rows.append(_row(program, source, start, "tail_call", ev))
 
     moved = 0
     for entry in sorted(refix):
@@ -252,6 +280,27 @@ def _repair(program, scope, verify: bool) -> dict:
         func = fm.getFunctionAt(_addr(program, entry))
         CreateFunctionCmd.fixupFunctionBody(program, func, job_monitor())
         moved += _move_overrides(program, func)
+
+    # Earlier runs' too: a callee can have been marked noreturn since.
+    breaking = _breaking(program, [(ins, start) for ins, start, _ in work + done])
+    conditional = tail_calls = already = 0
+    for ins, start, ev in done:
+        source = int(ins.getAddress().getOffset())
+        if source in breaking:
+            rows.append(_row(program, source, start, "tail_call", ev, _BREAKS_TABLES))
+        else:
+            already += 1
+    for ins, start, ev in work:
+        source = int(ins.getAddress().getOffset())
+        if start in failed:
+            rows.append(_row(program, source, start, "tail_call", ev, "no function at the target"))
+            continue
+        if source in breaking:
+            rows.append(_row(program, source, start, "tail_call", ev, _BREAKS_TABLES))
+            continue
+        tail_calls += 1
+        conditional += bool(_own_flow(ins).isConditional())
+        rows.append(_row(program, source, start, "tail_call", ev))
 
     out = {
         "note": "" if starts else _NO_UNWIND,
