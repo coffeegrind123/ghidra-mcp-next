@@ -1116,9 +1116,14 @@ interpreter loop has 248 dispatch jumps to 183 handlers.
   computed goto has 7,896), after which the run took 50 s, 416 complete, nothing changed.
 - When the base stays unknown and the function has several label tables, the jump is no
   match: the union of them would be wrong.
-- Known lengths all match and no code is lost. The loop (0x4a92a0) did not decompile before
-  and did not after the first run. Not measured yet: a run of the final code on a fresh
-  analysis, and whether the loop decompiles with all its jumps recovered.
+- From a fresh analysis (Ghidra's Decompiler Switch Analysis off, see below): 416 applied
+  (326 labels, 90 bound), 0 skipped, all 41 known lengths match, 1,612 targets made code,
+  none lost; a second run changes nothing. The loop (0x4a92a0) grows from 2,560 to 61,956
+  bytes. The decompiler does not finish it in 400 s, before or after.
+- Memory: Ghidra's Decompiler Switch Analysis decompiles the pieces of that loop side by
+  side, 3.4 GB per process within a minute, one process per core. Turn the analyzer off
+  first on such a program (`configure_analyzer`, "off"); recover_jump_tables does its work.
+  GHIDRA_MCP_DECOMPILER_THREADS caps our own decompiles, not the analyzer's.
 
 ### Both, on whole programs
 
