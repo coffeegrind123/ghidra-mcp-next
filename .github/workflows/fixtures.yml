@@ -431,6 +431,65 @@ jobs:
           name: threaded-fixture
           path: tests/live/fixtures/threaded/threaded
 
+  arm64tables:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build the jump-table fixtures for AArch64 (clang and gcc)
+        working-directory: tests/live/fixtures
+        run: |
+          set -eux
+          sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu lld
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          GCC=aarch64-linux-gnu-gcc
+          OBJDUMP=aarch64-linux-gnu-objdump
+          "$CC" --version | head -1
+          $GCC --version | head -1
+          FLAGS="-O2 -fno-stack-protector -Wl,--build-id=none"
+          "$CC" --target=aarch64-linux-gnu -fuse-ld=lld $FLAGS -fPIE -pie \
+            -o jumptab/jumptab_arm64 jumptab/jumptab.c
+          $GCC $FLAGS -fPIE -pie -o jumptab/jumptab_arm64_gcc jumptab/jumptab.c
+          COLD="-fPIE -pie -freorder-blocks-and-partition"
+          $GCC $FLAGS $COLD -fno-ipa-ra -o coldswitch/coldswitch_arm64 coldswitch/coldswitch.c
+          $GCC $FLAGS $COLD -o coldswitch/coldswitch_arm64_frameless coldswitch/coldswitch.c
+          $GCC $FLAGS -fPIE -pie -o threaded/threaded_arm64 threaded/threaded.c
+          $GCC $FLAGS -fno-pie -no-pie -o steptab/steptab_arm64 steptab/steptab.c
+          dis() { $OBJDUMP -d --no-show-raw-insn --disassemble="$2" "$1" | tee "$RUNNER_TEMP/$2.s"; }
+          for f in jumptab_arm64 jumptab_arm64_gcc; do
+            for fn in unbounded folded mixed masked; do
+              dis jumptab/$f $fn
+              grep -Eq '[[:space:]]br[[:space:]]+x' "$RUNNER_TEMP/$fn.s"
+              grep -Eq '[[:space:]]ldr(b|h|sw)[[:space:]].*\[x[0-9]+, [wx]' "$RUNNER_TEMP/$fn.s"
+            done
+          done
+          for f in coldswitch_arm64 coldswitch_arm64_frameless; do
+            for fn in cs_bounded cs_guessed; do
+              dis coldswitch/$f $fn
+              grep -Eq '[[:space:]]br[[:space:]]+x' "$RUNNER_TEMP/$fn.s"
+              $OBJDUMP -d --no-show-raw-insn --disassemble=$fn.cold coldswitch/$f
+              $OBJDUMP -t coldswitch/$f | grep " $fn.cold"
+            done
+          done
+          dis threaded/threaded_arm64 th_run
+          test "$(grep -Ec '[[:space:]]br[[:space:]]+x' "$RUNNER_TEMP/th_run.s")" -ge 4
+          dis threaded/threaded_arm64 th_virtual
+          dis steptab/steptab_arm64 st_format
+          grep -Eq 'ldrsw[[:space:]]+x[0-9]+, \[x[0-9]+, [wx]' "$RUNNER_TEMP/st_format.s"
+          grep -Eq 'ldr[[:space:]]+x[0-9]+, \[sp' "$RUNNER_TEMP/st_format.s"
+          dis steptab/steptab_arm64 st_run
+          test "$(grep -Ec '[[:space:]]br[[:space:]]+x' "$RUNNER_TEMP/st_run.s")" -ge 4
+          grep -Eq 'ldr[[:space:]]+x[0-9]+, \[x[0-9]+, [wx][0-9]+, (lsl|uxtw) #3' "$RUNNER_TEMP/st_run.s"
+          sha256sum */*_arm64*
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64tables-fixture
+          path: |
+            tests/live/fixtures/jumptab/jumptab_arm64*
+            tests/live/fixtures/coldswitch/coldswitch_arm64*
+            tests/live/fixtures/threaded/threaded_arm64
+            tests/live/fixtures/steptab/steptab_arm64
+
   cov:
     runs-on: ubuntu-latest
     steps:
