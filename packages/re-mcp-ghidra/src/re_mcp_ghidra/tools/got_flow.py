@@ -17,6 +17,7 @@ from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
 from re_mcp_ghidra import cancel
+from re_mcp_ghidra.call_prototypes import measure
 from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.got_flow import PADDING, Action, Kind, Site, Target, classify, unwind_entry
 from re_mcp_ghidra.helpers import ANNO_MUTATE, format_address, resolve_function
@@ -50,6 +51,9 @@ class RepairGotFlowResult(BaseModel):
     switch_overrides: int = Field(description="With verify: overrides written.")
     overrides_moved: int = Field(
         description="Switch overrides moved to the function that now holds their jump."
+    )
+    arguments_set: int = Field(
+        description="AArch64 calls given their callee's arguments as a call-site prototype."
     )
     already: int = Field(description="Sites a previous run repaired.")
     skipped: int = Field(description="Sites skipped (see reason).")
@@ -480,6 +484,7 @@ def _repair(program, scope, verify: bool) -> dict:
 
     out = {
         **counts,
+        "arguments_set": _set_arguments(program, view),
         "noreturn_marked": marked,
         "skipped": sum(1 for r in rows if r["status"] == "skipped"),
         "switch_overrides": 0,
@@ -505,6 +510,20 @@ def _repair(program, scope, verify: bool) -> dict:
         spliced_after=sum(1 for v in after.values() if v),
     )
     return out
+
+
+def _set_arguments(program, view) -> int:
+    """Prototypes for the repaired AArch64 calls in *view*, earlier runs' too."""
+    if str(program.getLanguage().getProcessor()) != "AARCH64":
+        return 0
+    return measure(
+        program,
+        [
+            (ins, _addr(program, site.value))
+            for ins, site in _sites(program, view)
+            if site.target_override
+        ],
+    )
 
 
 def _move_overrides(program, func) -> int:
@@ -599,10 +618,11 @@ def register(mcp: FastMCP) -> None:
         noreturn the functions whose every path ends in a trap or a noreturn
         call, overrides calls to noreturn functions so they stop, makes jumps
         through a read-only slot tail calls, and creates a function at a slot
-        target inside another body or in none. On AArch64 the register that held
-        the target can show as an extra argument until the callee has a
-        prototype. One undo step; a second run changes nothing. Returns counts
-        and the skipped sites and new functions.
+        target inside another body or in none. On AArch64 a repaired call to a
+        function without a prototype gets a call-site one with the callee's own
+        arguments; set_function_prototype on the callee replaces it. One undo
+        step; a second run changes nothing. Returns counts and the skipped sites
+        and new functions.
         """
         program = session.program
         scope = resolve_function(function) if function else None

@@ -12,6 +12,7 @@ from typing import Annotated
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
+from re_mcp_ghidra.call_prototypes import OVERRIDE_PREFIX, drop_measured, override_symbol
 from re_mcp_ghidra.exceptions import GhidraError
 from re_mcp_ghidra.helpers import (
     ANNO_MUTATE,
@@ -113,28 +114,6 @@ class SetCallPrototypeResult(BaseModel):
     function: str = Field(description="Function containing the call.")
     previous: str = Field(description="Prototype set before at this call site; empty if none.")
     current: str = Field(description="Prototype now set; empty when cleared.")
-
-
-# Ghidra keeps a call-site override as a label named "prt..." at the call, in the
-# calling function's "override" namespace (OverridePrototypeAction.getSymbol).
-_OVERRIDE_PREFIX = "prt"
-
-
-def _override_symbol(func, call):
-    from ghidra.program.model.pcode import HighFunction  # noqa: PLC0415
-    from ghidra.program.model.symbol import SymbolType  # noqa: PLC0415
-
-    space = HighFunction.findOverrideSpace(func)
-    if space is None:
-        return None
-    for sym in func.getProgram().getSymbolTable().getSymbols(call):
-        if (
-            sym.getSymbolType() == SymbolType.LABEL
-            and sym.getParentNamespace().equals(space)
-            and str(sym.getName()).startswith(_OVERRIDE_PREFIX)
-        ):
-            return sym
-    return None
 
 
 def _override_prototype(sym) -> str:
@@ -248,6 +227,7 @@ def register(mcp: FastMCP) -> None:
                     f"Failed to set function type: {cmd.getStatusMsg()}",
                     error_type="SetTypeFailed",
                 )
+            drop_measured(program, func)
 
             program.endTransaction(tx_id, True)
         except GhidraError:
@@ -373,13 +353,13 @@ def register(mcp: FastMCP) -> None:
                     f"Not a function declaration: {prototype!r}", error_type="InvalidArgument"
                 )
 
-        existing = _override_symbol(func, call)
+        existing = override_symbol(func, call)
         previous = _override_prototype(existing) if existing is not None else ""
         if existing is not None:
             existing.delete()
         if parsed is not None:
             HighFunctionDBUtil.writeOverride(func, call, parsed)
-        now = _override_symbol(func, call)
+        now = override_symbol(func, call)
         return SetCallPrototypeResult(
             address=format_address(call.getOffset()),
             function=str(func.getName()),
@@ -403,7 +383,7 @@ def register(mcp: FastMCP) -> None:
         if space is not None:
             symbols = func.getProgram().getSymbolTable().getSymbols(space)
             for sym in symbols:
-                if not str(sym.getName()).startswith(_OVERRIDE_PREFIX):
+                if not str(sym.getName()).startswith(OVERRIDE_PREFIX):
                     continue
                 items.append(
                     CallPrototype(

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -145,7 +146,14 @@ async def _scenario(work: Path) -> dict[str, Any]:
 
         await _open(rec, work / ARM64.name)
         out["arm64"] = await rec.tool("repair_got_flow", verify=True)
-        out["arm64_c"] = await _c(rec, "gf_get")
+        names = ("gf_get", "gf_index_fail", "gf_forward", "gf_pick", "gf_via_slot")
+        out["arm64_c"] = {n: await _c(rec, n) for n in names}
+        out["arm64_again"] = await rec.tool("repair_got_flow")
+        out["arm64_calls"] = await rec.tool("list_call_prototypes", address="gf_get")
+        typed = "void gf_index_fail(int index, int count, int extra)"
+        await rec.tool("set_function_prototype", address="gf_index_fail", type_string=typed)
+        out["arm64_typed_c"] = await _c(rec, "gf_get")
+        out["arm64_typed_calls"] = await rec.tool("list_call_prototypes", address="gf_get")
     return out
 
 
@@ -232,4 +240,33 @@ def test_aarch64_adrp_ldr_branch(run):
     assert r["noreturn_marked"] == 2, r
     assert r["noreturn_calls"] == 2 and r["tail_calls"] == 3, r
     assert r["spliced_after"] == 0 and r["still_failing"] == [], r
-    assert NORETURN in run["arm64_c"], run["arm64_c"]
+    assert NORETURN in run["arm64_c"]["gf_get"], run["arm64_c"]
+    again = _ok(run["arm64_again"])
+    assert again["already"] == 5 and again["arguments_set"] == 0, again
+
+
+@pytest.mark.parametrize(
+    ("function", "call"),
+    [
+        ("gf_get", "gf_index_fail(param_3,param_2)"),  # x1 only passes through
+        ("gf_index_fail", "gf_die(param_2 + param_1 * 0x1f)"),
+        ("gf_forward", "gf_get(param_1,param_2,param_2 + -1)"),
+        ("gf_pick", "gf_after(param_2)"),
+        ("gf_via_slot", "gf_hidden(param_1 + 1)"),
+    ],
+)
+def test_aarch64_calls_do_not_pass_their_own_target(run, function, call):
+    assert _ok(run["arm64"])["arguments_set"] == 5, run["arm64"]
+    code = re.sub(r"FUN_[0-9a-f]+\(", "gf_hidden(", run["arm64_c"][function])
+    assert call in re.sub(r"\((?:long|ulong|undefined8)\)", "", code), code
+
+
+def test_a_prototype_on_the_callee_replaces_the_measured_one(run):
+    assert _ok(run["arm64_calls"])["total"] == 1, run["arm64_calls"]
+    assert _ok(run["arm64_typed_calls"])["total"] == 0, run["arm64_typed_calls"]
+    (args,) = re.findall(r"gf_index_fail\((.*?)\);", run["arm64_typed_c"])
+    assert args.count(",") == 2, run["arm64_typed_c"]
+
+
+def test_x86_64_calls_need_no_prototype(run):
+    assert _ok(run["all"])["arguments_set"] == 0, run["all"]
