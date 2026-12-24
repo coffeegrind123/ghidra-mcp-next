@@ -26,7 +26,7 @@ from tests.live.test_ghidra_live import GHIDRA, Recorder, pytestmark  # noqa: F4
 FIXTURES = Path(__file__).with_name("fixtures")
 BINARY = FIXTURES / "jumptab" / "jumptab"
 LOG = FIXTURES / "jumptab" / "drcov_jumptab.log"
-ARM64 = FIXTURES / "frags" / "libfrags_arm64.so"
+THUMB = FIXTURES / "jninatives" / "jninatives_thumb.so"
 FUNCTIONS = ("unbounded", "folded", "mixed", "masked")
 
 # States measured in ls that kept a table from being read whole, planted one at a time.
@@ -147,7 +147,7 @@ async def _switch_targets(rec: Recorder, rows: list[dict]) -> dict[str, int]:
 async def _scenario(work: Path) -> dict[str, Any]:
     supervisor = Path(sys.executable).with_name("re-mcp-ghidra")
     env = {**os.environ, "GHIDRA_INSTALL_DIR": GHIDRA}
-    for src in (BINARY, LOG, ARM64):
+    for src in (BINARY, LOG, THUMB):
         shutil.copy(src, work / src.name)
     out: dict[str, Any] = {}
     async with Client(StdioTransport(str(supervisor), [], env=env), timeout=900) as client:
@@ -194,8 +194,8 @@ async def _scenario(work: Path) -> dict[str, Any]:
         out["covered"] = await rec.tool("recover_jump_tables", label="run", override="never")
         out["no_label"] = await rec.tool("recover_jump_tables", label="nosuch")
 
-        await _open(rec, work / ARM64.name)
-        out["arm64"] = await rec.tool("recover_jump_tables")
+        await _open(rec, work / THUMB.name)
+        out["thumb"] = await rec.tool("recover_jump_tables")
     return out
 
 
@@ -361,6 +361,6 @@ def test_unknown_label(run):
 
 
 def test_other_architectures_are_unsupported(run):
-    arm = _ok(run["arm64"])
-    assert arm["supported"] is False and "AARCH64" in arm["note"], arm
-    assert arm["scanned"] == 0, arm
+    thumb = _ok(run["thumb"])
+    assert thumb["supported"] is False and "ARM" in thumb["note"], thumb
+    assert thumb["scanned"] == 0, thumb

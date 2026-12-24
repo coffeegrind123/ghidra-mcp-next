@@ -6,12 +6,13 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from typing import Annotated, Literal, NamedTuple
 
 from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
-from re_mcp_ghidra import cancel
+from re_mcp_ghidra import cancel, jump_tables_a64
 from re_mcp_ghidra.cancel import job_monitor
 from re_mcp_ghidra.eh_frame import Frames
 from re_mcp_ghidra.exceptions import GhidraError
@@ -28,7 +29,6 @@ from re_mcp_ghidra.helpers import (
     resolve_function,
 )
 from re_mcp_ghidra.jump_tables import (
-    ENTRY_SIZE,
     EXACT_RULES,
     LABELS,
     Insn,
@@ -167,7 +167,8 @@ def _replace_targets(program, func, insn, dests: list, *, override: bool) -> int
 # checks each table entry and applies the targets. design.md "Relative jump tables".
 # ---------------------------------------------------------------------------
 
-_FLAG_REGISTERS = frozenset({"CF", "PF", "AF", "ZF", "SF", "OF"})
+_FLAG_REGISTERS = frozenset({"CF", "PF", "AF", "ZF", "SF", "OF", "NG", "ZR", "CY", "OV"})
+_A64 = "AARCH64"
 # Instructions walked back from a jump for its table load, base and bound.
 _PATH_LIMIT = 64
 # New code from one round's targets can hold more tables; ls needed one more round.
@@ -181,7 +182,11 @@ _DECOMPILE_TIMEOUT_S = 60
 _OUTSIDE_ENTRY = "outside the jump's unwind entry"
 _COLD_NAME = ".cold"  # GCC's suffix for a function's cold part
 _POINTER_SIZE = 8
-_R_X86_64_RELATIVE = 8  # x86-64 psABI, table 4.9: the relocation of a pointer in PIC data
+_PADDED_TO = 8  # the most a table is padded to
+_ZERO_REGISTERS = frozenset({"wzr", "xzr"})
+_CSEL = "CSEL"
+# The relocation of a pointer in PIC data: x86-64 psABI table 4.9, AArch64 ELF ABI 5.7.
+_R_RELATIVE = {"x86": 8, _A64: 1027}
 _EH_FRAME_BLOCKS = frozenset({".eh_frame", "__eh_frame"})
 # Instructions followed from a case to find what its code collides with.
 _DECODE_LIMIT = 256
@@ -194,7 +199,9 @@ class JumpTableRow(BaseModel):
     function: str = Field(description="Its function.")
     table: str = Field(description="Table start, or the first label pointer (hex).")
     entries: int = Field(description="Entries taken.")
-    length_rule: str = Field(description="bound, enum_fold, mask, next_reference or labels.")
+    length_rule: str = Field(
+        description="bound, enum_fold, classes, mask, next_reference or labels."
+    )
     rule_at: str | None = Field(description="Instruction that gave the length (hex).")
     refs_before: int = Field(description="Jump references it had before.")
     disassembled: int = Field(description="Targets made code.")
@@ -209,7 +216,7 @@ class JumpTableRow(BaseModel):
 
 
 class RecoverJumpTablesResult(BaseModel):
-    supported: bool = Field(description="False unless x86-64.")
+    supported: bool = Field(description="False unless x86-64 or AArch64.")
     note: str = Field(default="", description="Why unsupported.")
     scanned: int = Field(description="Jumps examined.")
     not_tables: int = Field(description="Of those, neither a relative table nor a computed goto.")
@@ -234,9 +241,14 @@ class RecoverJumpTablesResult(BaseModel):
     still_failing: list[str] | None = Field(default=None, description="With verify: still not.")
 
 
-def _x86_64(program) -> bool:
+def _supported(program) -> bool:
     lang = program.getLanguage()
-    return str(lang.getProcessor()) == "x86" and int(lang.getLanguageDescription().getSize()) == 64
+    known = str(lang.getProcessor()) in _R_RELATIVE and not lang.isBigEndian()
+    return known and int(lang.getLanguageDescription().getSize()) == 64
+
+
+def _is_a64(program) -> bool:
+    return str(program.getLanguage().getProcessor()) == _A64
 
 
 def _top(reg) -> str:
@@ -265,8 +277,20 @@ def _scale(a: dict | None, c: dict | None) -> dict | None:
     return {k: v * c[None] for k, v in a.items()}
 
 
-def _pcode_shape(program, ins):
-    """(writes, sets_flags, const, mem) read from the instruction's p-code.
+class _Pcode(NamedTuple):
+    """What the p-code of one instruction does; the fields are those of Insn."""
+
+    writes: frozenset[str]
+    sets_flags: bool
+    const: int | None
+    mem: Mem | None
+    values: dict[str, dict]
+    loads: dict[str, tuple[int, bool]]
+    exts: dict[str, tuple[int, bool]]
+
+
+def _pcode_shape(program, ins) -> _Pcode:
+    """Read the instruction's p-code.
 
     Each value is tracked as a sum of register terms and a constant, which is all
     an address computation or a LEA needs.
@@ -278,6 +302,11 @@ def _pcode_shape(program, ins):
     flags = False
     const = None
     mem = None
+    values: dict[str, dict] = {}
+    exts: dict[str, tuple[int, bool]] = {}
+    # What was loaded into a temporary or a register: (size, sign-extended).
+    loaded: dict[int, tuple[int, bool]] = {}
+    loads: dict[str, tuple[int, bool]] = {}
 
     def term(vn) -> dict | None:
         if vn.isConstant():
@@ -289,8 +318,10 @@ def _pcode_shape(program, ins):
             return temps.get(int(vn.getOffset()))
         return None
 
+    conditional = False
     for op in ins.getPcode():
         code = op.getOpcode()
+        conditional = conditional or code == PcodeOp.CBRANCH
         ins_ = [op.getInput(k) for k in range(op.getNumInputs())]
         if code in (PcodeOp.COPY, PcodeOp.INT_ZEXT, PcodeOp.INT_SEXT):
             value = term(ins_[0])
@@ -307,13 +338,29 @@ def _pcode_shape(program, ins):
             value = _scale(term(ins_[0]), {None: 1 << shift}) if 0 <= shift < 64 else None
         else:
             value = None
+        if conditional:  # a CSEL or CMOV: one of two values
+            value = None
         if code == PcodeOp.LOAD and mem is None:
             mem = _mem(term(ins_[1]))
+        if code in (PcodeOp.INT_ZEXT, PcodeOp.INT_SEXT) and value is not None:
+            regs = [k for k in value if k is not None]
+            if len(regs) == 1 and value == {regs[0]: 1}:
+                exts.setdefault(regs[0], (int(ins_[0].getSize()), code == PcodeOp.INT_SEXT))
 
         out = op.getOutput()
         if out is None:
             continue
+        got = None
+        if code == PcodeOp.LOAD:
+            got = (int(out.getSize()), False)
+        elif code in (PcodeOp.COPY, PcodeOp.INT_ZEXT, PcodeOp.INT_SEXT) and ins_[0].isUnique():
+            got = loaded.get(int(ins_[0].getOffset()))
+            if got is not None and code == PcodeOp.INT_SEXT:
+                got = (got[0], True)
         if out.isUnique():
+            loaded.pop(int(out.getOffset()), None)
+            if got is not None:
+                loaded[int(out.getOffset())] = got
             temps[int(out.getOffset())] = value
             continue
         if not out.isRegister():
@@ -324,10 +371,17 @@ def _pcode_shape(program, ins):
         if str(reg.getName()) in _FLAG_REGISTERS:
             flags = True
             continue
-        writes.add(_top(reg))
+        name = _top(reg)
+        writes.add(name)
+        values.pop(name, None)
+        loads.pop(name, None)
+        if got is not None:
+            loads[name] = got
         if value is not None and set(value) == {None}:
             const = _signed64(value[None]) & ((1 << 64) - 1)
-    return frozenset(writes), flags, const, mem
+        elif value is not None:
+            values[name] = {k: _signed64(v) for k, v in value.items()}
+    return _Pcode(frozenset(writes), flags, const, mem, values, loads, exts)
 
 
 def _mem(expr: dict | None) -> Mem | None:
@@ -362,20 +416,21 @@ def _to_insn(program, ins, edge: str) -> Insn:
         else:
             regs.append(None)
             sizes.append(0)
+        if str(ins.getDefaultOperandRepresentation(k)) in _ZERO_REGISTERS:
+            regs[-1] = jump_tables_a64.ZERO
         scalar = ins.getScalar(k) if OperandType.isScalar(kind) else None
         imms.append(None if scalar is None else int(scalar.getUnsignedValue()))
-    writes, flags, const, mem = _pcode_shape(program, ins)
+    pcode = _pcode_shape(program, ins)
+    mnemonic = str(ins.getMnemonicString()).upper()
     return Insn(
         address=int(ins.getAddress().getOffset()),
-        mnemonic=str(ins.getMnemonicString()).upper(),
+        mnemonic=mnemonic,
         regs=tuple(regs),
         sizes=tuple(sizes),
         imms=tuple(imms),
-        mem=mem,
-        const=const,
-        writes=writes,
-        sets_flags=flags,
         edge=edge,
+        cond=str(ins.getDefaultOperandRepresentation(3)).upper() if mnemonic == _CSEL else "",
+        **pcode._asdict(),
     )
 
 
@@ -699,7 +754,7 @@ def _holds_address(ins, offset: int) -> bool:
     )
 
 
-def _next_reference(program, table, cap: int) -> int | None:
+def _next_reference(program, table, size: int, formed: list[int] | None) -> int | None:
     """The next address after *table* that something refers to as data.
 
     Two kinds of reference do not mark the next object and are passed over (both
@@ -707,24 +762,57 @@ def _next_reference(program, table, cap: int) -> int | None:
     switch guesses jump into tables), and one from an instruction that does not hold
     the address itself: constant propagation worked it out from a register, right for
     one path (the element a table load reads with a known index) or wrong altogether
-    (LEA R12,[RDI + 0x50] "into" 0x800d03). None past *cap* entries.
+    (LEA R12,[RDI + 0x50] "into" 0x800d03). On AArch64 no instruction holds an address
+    whole, so those from code are *formed*, sorted. None past *size* bytes.
     """
     refs = program.getReferenceManager()
     listing = program.getListing()
-    end = int(table.getOffset()) + cap * ENTRY_SIZE
+    start = int(table.getOffset())
+    end = start + size
+    if formed is not None:
+        k = bisect_right(formed, start)
+        end = min(end, formed[k]) if k < len(formed) else end
+    found = end if end < start + size else None
     it = refs.getReferenceDestinationIterator(table.add(1), True)
     while it.hasNext():
         dest = it.next()
         if int(dest.getOffset()) >= end:
-            return None
+            return found
         for ref in refs.getReferencesTo(dest):
             if ref.getReferenceType().isFlow():
                 continue
             src = listing.getInstructionAt(ref.getFromAddress())
-            if src is not None and not _holds_address(src, int(dest.getOffset())):
+            if src is not None and (
+                formed is not None or not _holds_address(src, int(dest.getOffset()))
+            ):
                 continue
             return int(dest.getOffset())
-    return None
+    return found
+
+
+def _holds_code(block, unwind: Frames) -> bool:
+    """Whether *block* is code. Linkers can put .rodata into the segment of .text, and
+    Ghidra then calls it executable; only code has unwind entries."""
+    if not block.isExecute() or not len(unwind):
+        return bool(block.isExecute())
+    return unwind.meets(int(block.getStart().getOffset()), int(block.getEnd().getOffset()) + 1)
+
+
+def _formed_addresses(program, unwind: Frames) -> list[int] | None:
+    """The addresses AArch64 code forms, sorted; None on x86-64."""
+    import jpype  # noqa: PLC0415
+
+    if not _is_a64(program):
+        return None
+    out: set[int] = set()
+    for block in program.getMemory().getBlocks():
+        if not _holds_code(block, unwind) or not block.isInitialized():
+            continue
+        cancel.check()
+        buf = jpype.JByte[int(block.getSize())]
+        block.getBytes(block.getStart(), buf)
+        out |= jump_tables_a64.addresses(bytes(buf), int(block.getStart().getOffset()))
+    return sorted(out)
 
 
 def _next_base(bases: set[int], table: int) -> int | None:
@@ -744,15 +832,18 @@ def _data_pointers(program, unwind: Frames) -> dict[int, list[tuple[int, int]]]:
     """
     import jpype  # noqa: PLC0415
 
+    relative = _R_RELATIVE[str(program.getLanguage().getProcessor())]
     held = {
         int(r.getAddress().getOffset())
         for r in program.getRelocationTable().getRelocations()
-        if int(r.getType()) == _R_X86_64_RELATIVE
+        if int(r.getType()) == relative
     }
     out: dict[int, list[tuple[int, int]]] = {}
     for block in program.getMemory().getBlocks():
         start = block.getStart()
-        if block.isExecute() or not block.isInitialized() or not start.isLoadedMemoryAddress():
+        if _holds_code(block, unwind) or not block.isInitialized():
+            continue
+        if not start.isLoadedMemoryAddress():
             continue
         if unwind_entry({str(block.getName())}):
             continue
@@ -775,40 +866,93 @@ def _data_pointers(program, unwind: Frames) -> dict[int, list[tuple[int, int]]]:
     return out
 
 
-def _labels(unwind: Frames, jump, pointers) -> list[tuple[int, int]]:
+def _labels(unwind: Frames, jump, pointers, table: int | None = None) -> list[tuple[int, int]]:
     """The *pointers* a computed goto at *jump* can follow: those into its own entry, at
-    the same stack state (a tail call through a pointer has popped its frame)."""
+    the same stack state (a tail call through a pointer has popped its frame). With a
+    *table* the jump indexes, only the unbroken run of them that starts there."""
     at = int(jump.getAddress().getOffset())
     own = unwind.covering(at)
     if own is None:
         return []
     state = unwind.row(at)
-    return [p for p in pointers.get(own[0], []) if state is not None and unwind.row(p[1]) == state]
+    found = [p for p in pointers.get(own[0], []) if state is not None and unwind.row(p[1]) == state]
+    if table is None:
+        return found
+    by_address = dict(found)
+    run = []
+    while table in by_address:
+        run.append((table, by_address[table]))
+        table += _POINTER_SIZE
+    return run
+
+
+def _entry_target(program, jump, shape: Shape, k: int):
+    """Where entry *k* of *shape*'s table leads; raises when it is not readable."""
+    import jpype  # noqa: PLC0415
+
+    memory = program.getMemory()
+    at = jump.getAddress().getNewAddress(shape.table).add(k * shape.entry_size)
+    if shape.origin_reg is None:
+        return jump.getAddress().getNewAddress(shape.base).add(int(memory.getInt(at)))
+    buf = jpype.JByte[shape.entry_size]
+    if memory.getBytes(at, buf) != shape.entry_size:
+        raise ValueError(f"{at} is not initialized")
+    return jump.getAddress().getNewAddress(jump_tables_a64.target(shape, bytes(buf)))
+
+
+def _padding(program, jump, shape: Shape, listed: list) -> int:
+    """How many entries at the end of a guessed AArch64 table are only padding.
+
+    A zero leads to the origin, which is right after the jump in GCC's code and need not
+    be a case. If something else leads there, it is not one that would be lost.
+    """
+    targets = [None if t is None else int(t.getOffset()) for t in listed]
+    count = jump_tables_a64.padding(shape, targets)
+    if not count:
+        return 0
+    refs = program.getReferenceManager().getReferencesTo(_addr(program, shape.origin))
+    reached = any(
+        r.getReferenceType().isFlow() and not r.getFromAddress().equals(jump.getAddress())
+        for r in refs
+    )
+    return count if reached else 0
 
 
 def _read_table(
-    program, jump, func, shape: Shape, unwind: Frames, bases: set[int], jumps: set[int], pointers
+    program,
+    jump,
+    func,
+    shape: Shape,
+    unwind: Frames,
+    bases: set[int],
+    jumps: set[int],
+    pointers,
+    formed: list[int] | None,
 ):
     """(targets, first bad entry or None, its reason) for *shape*'s table.
 
     *bases* are the starts of the matched tables, *jumps* their jumps, *pointers* what
-    _data_pointers found.
+    _data_pointers found, *formed* what _formed_addresses did.
     """
-    memory = program.getMemory()
-    base = jump.getAddress().getNewAddress(shape.base)
     table = jump.getAddress().getNewAddress(shape.table)
     exact = shape.rule in EXACT_RULES
     listed = []
     if shape.rule == LABELS:
-        found = dict.fromkeys(label for _, label in _labels(unwind, jump, pointers))
+        indexed = shape.table if shape.index else None
+        found = dict.fromkeys(label for _, label in _labels(unwind, jump, pointers, indexed))
         listed = [_addr(program, label) for label in found]
     else:
-        end = _earliest(_next_reference(program, table, shape.cap), _next_base(bases, shape.table))
+        end = _earliest(
+            _next_reference(program, table, shape.cap * shape.entry_size, formed),
+            _next_base(bases, shape.table),
+        )
         for k in range(jt_table_length(shape, end)):
             try:
-                listed.append(base.add(int(memory.getInt(table.add(k * ENTRY_SIZE)))))
+                listed.append(_entry_target(program, jump, shape, k))
             except Exception:
                 listed.append(None)
+        if not exact and shape.origin_reg is not None:
+            listed = listed[: len(listed) - _padding(program, jump, shape, listed)]
     cases = {int(t.getOffset()) for t in listed if t is not None}
     targets = []
     valid = []
@@ -854,19 +998,31 @@ class _Made(NamedTuple):
     cleared: list[tuple[int, int]]  # first and last address of the junk code cleared
 
 
-def _length_proven(program, unwind: Frames, jump, shape: Shape, entries: int) -> bool:
+def _length_proven(
+    program, unwind: Frames, jump, shape: Shape, entries: int, bounds: set[int]
+) -> bool:
     """Whether the word after *entries* cannot be one more entry: it leads out of the
-    jump's unwind entry. Then a target the table does not list is a leftover."""
-    table = jump.getAddress().getNewAddress(shape.table)
+    jump's unwind entry, or something else (one of *bounds*) starts there or after
+    padding. Then a target the table does not list is a leftover."""
     try:
-        word = int(program.getMemory().getInt(table.add(entries * ENTRY_SIZE)))
-        after = jump.getAddress().getNewAddress(shape.base).add(word)
+        after = _entry_target(program, jump, shape, entries)
+        end = shape.table + entries * shape.entry_size
+        while end not in bounds and shape.origin_reg is not None:
+            if int(after.getOffset()) != shape.origin or end % _PADDED_TO == 0:
+                break  # not padding
+            entries += 1
+            end += shape.entry_size
+            after = _entry_target(program, jump, shape, entries)
     except Exception:
         return False
+    if end in bounds:
+        return True
     return _outside_entry(unwind, jump, after)
 
 
-def _make_code(program, unwind: Frames, jump, shape: Shape, targets, body, bases, jumps) -> _Made:
+def _make_code(
+    program, unwind: Frames, jump, shape: Shape, targets, body, bases, jumps, formed
+) -> _Made:
     """Make *targets* code one by one, in table order, following flow.
 
     A guessed table is measured again after every one: the next table's LEA may only
@@ -879,12 +1035,13 @@ def _make_code(program, unwind: Frames, jump, shape: Shape, targets, body, bases
     listing = program.getListing()
     exact = shape.rule in EXACT_RULES
     table = jump.getAddress().getNewAddress(shape.table)
+    size = shape.cap * shape.entry_size
     end = None
     if not exact:
         end = _earliest(
-            _next_reference(program, table, shape.cap),
+            _next_reference(program, table, size, formed),
             _next_base(bases, shape.table),
-            _constant_into(program, body, shape.table, shape.cap),
+            None if formed is not None else _constant_into(program, body, shape.table, size),
         )
 
     def entries() -> int:
@@ -919,8 +1076,9 @@ def _make_code(program, unwind: Frames, jump, shape: Shape, targets, body, bases
             k += 1
             continue
         made.add(int(targets[k].getOffset()))
-        if new is not None and not exact:
-            end = _earliest(end, _constant_into(program, new, shape.table, shape.cap))
+        # On AArch64 *formed* covers the code not disassembled yet as well.
+        if new is not None and not exact and formed is None:
+            end = _earliest(end, _constant_into(program, new, shape.table, size))
     return _Made(entries(), None, made, cleared)
 
 
@@ -960,19 +1118,19 @@ def _take_back(program, owners: list[tuple]) -> list[str]:
     return notes
 
 
-def _constant_into(program, code, table: int, cap: int) -> int | None:
-    """The lowest address in (table, table + cap entries) that code in *code* writes
+def _constant_into(program, code, table: int, size: int) -> int | None:
+    """The lowest address in (table, table + size) that code in *code* writes
     as a constant (a LEA of the next table).
 
     Disassembly alone creates no data references (analysis does), so the next table
     a new LEA points at is invisible to _next_reference; the function's own body is
     included, so a second run sees the LEA the first one made code.
     """
-    end = table + cap * ENTRY_SIZE
+    end = table + size
     best = None
     it = program.getListing().getInstructions(code, True)
     while it.hasNext():
-        _, _, const, _ = _pcode_shape(program, it.next())
+        const = _pcode_shape(program, it.next()).const
         if const is not None and table < const < end and (best is None or const < best):
             best = const
     return best
@@ -1108,20 +1266,56 @@ def _scan(
         handled.add(key)
         stats["scanned"] += 1
         path = _path(program, ins, unwind)
-        shape = jt_match(path)
-        if isinstance(shape, NoMatch) and labels and through_pointer(path):
-            shape = label_set(key, labels)
+        func = fm.getFunctionContaining(ins.getAddress())
+        shape = _match(program, func, path, labels, prop_cache)
         if isinstance(shape, NoMatch):
             stats["not_tables"] += 1
             continue
-        func = fm.getFunctionContaining(ins.getAddress())
-        if shape.base is None:
-            load = ins.getAddress().getNewAddress(shape.load)
-            base = _propagated_base(program, func, load, shape.base_reg, prop_cache)
-            if base is not None:
-                shape = jt_with_base(shape, base)
         found.append((ins, func, shape))
     return found
+
+
+def _match(program, func, path: list[Insn], labels, prop_cache: dict) -> Shape | NoMatch:
+    """The table or computed goto at the jump ``path[0]``, its registers' values filled
+    in from the function where the path does not give them."""
+    key = path[0].address
+
+    def value(at: int, reg: str) -> int | None:
+        return _propagated_base(program, func, _addr(program, at), reg, prop_cache)
+
+    if _is_a64(program):
+        shape = jump_tables_a64.match(path, _reader(program), value)
+        if not isinstance(shape, NoMatch):
+            return shape
+        indexed = jump_tables_a64.pointer_table(path, value) if labels else None
+        if indexed is not None and indexed.table in dict(labels):
+            return indexed
+        through = jump_tables_a64.through_pointer(path)
+    else:
+        shape = jt_match(path)
+        through = through_pointer(path)
+    if isinstance(shape, NoMatch):
+        return label_set(key, labels) if labels and through else shape
+    if shape.base is None:
+        base = value(shape.load, shape.base_reg)
+        if base is not None:
+            shape = jt_with_base(shape, base)
+    return shape
+
+
+def _reader(program):
+    """Reads initialized memory: (offset, size) -> bytes, or None."""
+    import jpype  # noqa: PLC0415
+
+    def read(offset: int, size: int) -> bytes | None:
+        buf = jpype.JByte[size]
+        try:
+            got = program.getMemory().getBytes(_addr(program, offset), buf)
+        except Exception:
+            return None
+        return bytes(buf) if got == size else None
+
+    return read
 
 
 def _override_complete(
@@ -1236,9 +1430,11 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
     complete: list[tuple] = []
     unwind = _unwind_frames(program)
     pointers = _data_pointers(program, unwind)
+    formed = _formed_addresses(program, unwind)
     # Starts of the tables matched so far: each ends the one before it.
     bases: set[int] = set()
     table_jumps: set[int] = set()
+    known_ends = frozenset(formed or ())
     # Tables whose jump is in no function: another table's cases can bring it into one.
     homeless: dict[int, dict] = {}
     disassembled = 0
@@ -1259,15 +1455,17 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
     while rounds < _MAX_ROUNDS:
         rounds += 1
         work = []
+        prop_cache.clear()  # the functions the last round changed have grown
         found = _scan(program, view(), handled, stats, prop_cache, unwind, pointers)
         bases |= {shape.table for _, _, shape in found if shape.table is not None}
         table_jumps |= {shape.jump for _, _, shape in found}
+        ends = known_ends | bases if formed is not None else known_ends
         for ins, func, shape in found:
-            if shape.base is None:
+            if not shape.resolved:
                 rows.append(_row(ins, func, shape, rounds, reason="table base is not a constant"))
                 continue
             targets, bad, why = _read_table(
-                program, ins, func, shape, unwind, bases, table_jumps, pointers
+                program, ins, func, shape, unwind, bases, table_jumps, pointers, formed
             )
             if not targets:
                 rows.append(_row(ins, func, shape, rounds, reason=f"entry {bad}: {why}"))
@@ -1296,7 +1494,7 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
                 continue
             dropped = _dropped(program, ins, func, known, targets, unwind)
             proven = shape.rule in EXACT_RULES or _length_proven(
-                program, unwind, ins, shape, len(targets)
+                program, unwind, ins, shape, len(targets), ends
             )
             if dropped and not proven:
                 rows.append(
@@ -1331,23 +1529,23 @@ def _recover(program, scope_func, override: str, covered, verify: bool) -> dict:
             targets = table_targets
             # An earlier table's body fixup can move this jump to another function.
             func = fm.getFunctionContaining(ins.getAddress())
-            if func is None:
-                rows.append(
-                    _row(
-                        ins,
-                        func,
-                        shape,
-                        rounds,
-                        entries=len(table_targets),
-                        reason="no longer in a function after an earlier fixup",
-                    )
+            if func is None:  # the next round looks again: another table can take it in
+                homeless[shape.jump] = _row(
+                    ins,
+                    func,
+                    shape,
+                    rounds,
+                    entries=len(table_targets),
+                    reason="no longer in a function after an earlier fixup",
                 )
+                handled.discard(shape.jump)
+                stats["scanned"] -= 1
                 continue
             entry = int(func.getEntryPoint().getOffset())
             jump = int(ins.getAddress().getOffset())
             exact = shape.rule in EXACT_RULES
             result = _make_code(
-                program, unwind, ins, shape, targets, func.getBody(), bases, table_jumps
+                program, unwind, ins, shape, targets, func.getBody(), bases, table_jumps, formed
             )
             made, lost = result.targets, result.lost
             disassembled += len(made)
@@ -1721,24 +1919,24 @@ def register(mcp: FastMCP) -> None:
             Field(description="Most items to return; the counts cover all. Example: 100", ge=1),
         ] = 100,
     ) -> RecoverJumpTablesResult:
-        """Recover x86-64 jump tables and computed gotos Ghidra missed or left short.
+        """Recover x86-64 and AArch64 jump tables and computed gotos Ghidra missed.
 
         Use when decompile_function fails or shows "Could not recover jumptable",
-        or coverage shows undisassembled bytes after an indirect jmp: PIC switches
+        or coverage shows undisassembled bytes after an indirect jmp or br: PIC switches
         (common in Rust, whose enum switches have no bounds check) and
         interpreters that jump through label addresses.
         Length from a bounds check, Rust's niche fold, an AND mask or the next
         referenced address, never past the jump's unwind entry and its cold part.
         Makes the targets code and the jump's references, clears junk code and
         false functions in their way, overrides where needed, grows the function;
-        one undo step. Then run repair_got_flow. Not x86-64: supported=false.
+        one undo step. Then run repair_got_flow. Others: supported=false.
         Preview with batch dry_run. Returns counts and one item per jump.
         """
         program = session.program
-        if not _x86_64(program):
+        if not _supported(program):
             return RecoverJumpTablesResult(
                 supported=False,
-                note="Only x86-64 relative jump tables are recognised; this program is "
+                note="Only x86-64 and AArch64 jump tables are recognised; this program is "
                 f"{program.getLanguage().getLanguageID()}.",
                 scanned=0,
                 not_tables=0,

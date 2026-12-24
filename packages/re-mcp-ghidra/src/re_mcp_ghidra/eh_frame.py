@@ -26,7 +26,7 @@ design.md "Cold parts and stack states" has the measurements.
 from __future__ import annotations
 
 import struct
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -82,6 +82,14 @@ class Ranges:
         if k < 0 or address >= self._ranges[k][1]:
             return None
         return self._ranges[k]
+
+    def __len__(self) -> int:
+        return len(self._ranges)
+
+    def meets(self, start: int, end: int) -> bool:
+        """Whether a range starts in [start, end)."""
+        k = bisect_left(self._starts, start)
+        return k < len(self._starts) and self._starts[k] < end
 
 
 @dataclass(frozen=True)
