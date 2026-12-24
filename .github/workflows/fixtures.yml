@@ -483,6 +483,38 @@ jobs:
             tests/live/fixtures/threaded/threaded_arm64
             tests/live/fixtures/steptab/steptab_arm64
 
+  # Measurement only, not committed: a real AArch64 library whose own functions call each
+  # other through the GOT, with DWARF for the true prototypes.
+  arm64noplt:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build Lua without a PLT (clang and gcc, AArch64)
+        run: |
+          set -eux
+          sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu lld
+          curl -sSLO https://www.lua.org/ftp/lua-5.4.7.tar.gz
+          echo "9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30  lua-5.4.7.tar.gz" | sha256sum -c
+          tar -xzf lua-5.4.7.tar.gz
+          cd lua-5.4.7/src
+          CC=$(ls /usr/bin/clang-[0-9]* | sort -V | tail -1)
+          # Lua hides its internal functions; exported, they are called through the GOT.
+          SRC=$(ls l*.c | grep -v -e '^lua.c' -e '^luac.c')
+          sed -i 's/^#define LUAI_FUNC.*/#define LUAI_FUNC extern/' luaconf.h
+          FLAGS="-O2 -g -fPIC -fno-plt -shared -Wl,-z,now"
+          mkdir -p "$RUNNER_TEMP/out"
+          "$CC" --target=aarch64-linux-gnu -fuse-ld=lld $FLAGS -o "$RUNNER_TEMP/out/liblua_clang.so" $SRC -lm
+          aarch64-linux-gnu-gcc $FLAGS -o "$RUNNER_TEMP/out/liblua_gcc.so" $SRC -lm
+          cd "$RUNNER_TEMP/out"
+          for f in *.so; do
+            aarch64-linux-gnu-objcopy --strip-debug "$f" "${f%.so}_sym.so"
+            aarch64-linux-gnu-objdump -d "$f" | grep -c 'blr' || true
+          done
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64noplt-measure
+          path: ${{ runner.temp }}/out
+
   cov:
     runs-on: ubuntu-latest
     steps:
